@@ -9,18 +9,16 @@ from .forms import ContactChannelForm, DutyShiftStartForm
 from .models import ContactChannel, DutyShift, StaffAccount
 from .utils import (
     build_concierge_deeplink,
-    get_active_concierge,
-    get_or_create_staff_account,
-    is_approved_staff,
-    is_super_admin,
+    get_staff_permissions,
 )
 
 
 @login_required(login_url="login:login")
 def vetting_view(request):
     """Gatekeeper staff vetting screen (Super Admin approval/rejection + status view)."""
-    my_account = get_or_create_staff_account(request.user)
-    super_admin = is_super_admin(request.user)
+    my_account, approved, super_admin = get_staff_permissions(
+        request.user, include_account=True
+    )
 
     if request.method == "POST":
         if not super_admin:
@@ -66,7 +64,7 @@ def vetting_view(request):
         {
             "my_account": my_account,
             "is_super_admin": super_admin,
-            "is_approved_staff": is_approved_staff(request.user),
+            "is_approved_staff": approved,
             "accounts": accounts,
         },
     )
@@ -75,8 +73,7 @@ def vetting_view(request):
 @login_required(login_url="login:login")
 def duty_view(request):
     """Manage staff ContactChannels and active DutyShift for One-Tap Connect routing."""
-    my_account = get_or_create_staff_account(request.user)
-    approved = is_approved_staff(request.user)
+    my_account, approved, _ = get_staff_permissions(request.user, include_account=True)
 
     channel_form = ContactChannelForm(prefix="channel")
     shift_form = DutyShiftStartForm(prefix="shift", user=request.user)
@@ -129,14 +126,25 @@ def duty_view(request):
             messages.info(request, f"Ended duty shift for {shift.venue.name}.")
             return redirect("staff:duty")
 
-    channels = ContactChannel.objects.filter(staff=request.user).order_by("-is_primary", "channel_type")
-    active_shifts = (
+    channels = list(ContactChannel.objects.filter(staff=request.user).order_by("-is_primary", "channel_type"))
+    active_shifts = list(
         DutyShift.objects.filter(is_active=True, ended_at__isnull=True)
         .select_related("venue", "staff", "contact_channel")
         .order_by("-started_at")
     )
     primary_venue = Venue.objects.filter(is_active=True).first()
-    active_shift, active_channel = get_active_concierge(primary_venue)
+    active_shift = None
+    active_channel = None
+    if primary_venue:
+        active_shift = next((s for s in active_shifts if s.venue_id == primary_venue.id), None)
+        if active_shift:
+            active_channel = active_shift.contact_channel
+            if not active_channel or not active_channel.is_active:
+                active_channel = (
+                    ContactChannel.objects.filter(staff=active_shift.staff, is_active=True)
+                    .order_by("-is_primary", "id")
+                    .first()
+                )
     sample_deeplink = build_concierge_deeplink(active_channel, venue=primary_venue)
 
     return render(

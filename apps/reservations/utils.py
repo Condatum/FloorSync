@@ -169,12 +169,14 @@ def cancel_reservation(reservation, user, reason, notes="", ip_address=None):
     return synced, previous_status
 
 
-def sync_todays_reservations_to_floor(floor_plan):
+def sync_todays_reservations_to_floor(floor_plan, active_today=None):
     """Promote AVAILABLE tables to RESERVED when they have an active HELD/CONFIRMED booking today."""
     today = get_today_date()
-    active_today = get_active_reservations_for_date(floor_plan, today)
+    if active_today is None:
+        active_today = get_active_reservations_for_date(floor_plan, today)
     now = timezone.now()
-    synced_count = 0
+    tables_to_update = []
+    logs_to_create = []
 
     for res in active_today.values():
         table = res.table
@@ -182,16 +184,23 @@ def sync_todays_reservations_to_floor(floor_plan):
             previous_status = table.status
             table.status = "RESERVED"
             table.status_updated_at = now
-            table.save(update_fields=["status", "status_updated_at"])
-            TableStatusLog.objects.create(
-                table=table,
-                reservation=res,
-                previous_status=previous_status,
-                new_status="RESERVED",
-                changed_by=None,
-                source="SYSTEM",
-                note=f"Auto-synced reservation {res.reference_code} for {today.isoformat()}",
+            tables_to_update.append(table)
+            logs_to_create.append(
+                TableStatusLog(
+                    table=table,
+                    reservation=res,
+                    previous_status=previous_status,
+                    new_status="RESERVED",
+                    changed_by=None,
+                    source="SYSTEM",
+                    note=f"Auto-synced reservation {res.reference_code} for {today.isoformat()}",
+                )
             )
-            synced_count += 1
 
-    return synced_count
+    if tables_to_update:
+        from apps.venue.models import Table
+
+        Table.objects.bulk_update(tables_to_update, ["status", "status_updated_at"])
+        TableStatusLog.objects.bulk_create(logs_to_create)
+
+    return len(tables_to_update)

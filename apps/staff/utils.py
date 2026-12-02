@@ -23,28 +23,29 @@ def get_or_create_staff_account(user):
     return account
 
 
+def get_staff_permissions(user, *, include_account=False):
+    """Return (account, is_approved, is_super_admin) using at most one DB query."""
+    if not user or not user.is_authenticated:
+        return None, False, False
+    if user.is_superuser:
+        account = get_or_create_staff_account(user) if include_account else None
+        return account, True, True
+    account = get_or_create_staff_account(user)
+    approved = bool(account and account.verification_status == "APPROVED")
+    super_admin = bool(approved and account.role == "SUPER_ADMIN")
+    return account, approved, super_admin
+
+
 def is_approved_staff(user):
     """Return True if the user is verified to perform floor/reservation mutations."""
-    if not user or not user.is_authenticated:
-        return False
-    if user.is_superuser:
-        return True
-    account = get_or_create_staff_account(user)
-    return bool(account and account.verification_status == "APPROVED")
+    _, approved, _ = get_staff_permissions(user)
+    return approved
 
 
 def is_super_admin(user):
     """Return True if the user is an approved Super Admin."""
-    if not user or not user.is_authenticated:
-        return False
-    if user.is_superuser:
-        return True
-    account = get_or_create_staff_account(user)
-    return bool(
-        account
-        and account.verification_status == "APPROVED"
-        and account.role == "SUPER_ADMIN"
-    )
+    _, _, super_admin = get_staff_permissions(user)
+    return super_admin
 
 
 def get_active_concierge(venue):

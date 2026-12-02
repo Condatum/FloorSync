@@ -11,7 +11,7 @@ from django.db.models import Count, Q, Sum
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
-from apps.staff.utils import is_approved_staff, is_super_admin
+from apps.staff.utils import get_staff_permissions
 from apps.venue.models import Table
 
 from .forms import CancellationForm, ReservationForm
@@ -52,7 +52,7 @@ def _safe_csv_cell(value):
 @login_required(login_url="login:login")
 def reservation_list_view(request):
     """Staff-authored reservation log, creation, filtering, KPIs, and status/deposit updates."""
-    approved = is_approved_staff(request.user)
+    _, approved, super_admin = get_staff_permissions(request.user)
     today = get_today_date()
     tomorrow = today + timedelta(days=1)
     form = ReservationForm()
@@ -296,7 +296,7 @@ def reservation_list_view(request):
             "today": today,
             "tomorrow": tomorrow,
             "is_approved_staff": approved,
-            "is_super_admin": is_super_admin(request.user),
+            "is_super_admin": super_admin,
         },
     )
 
@@ -304,7 +304,7 @@ def reservation_list_view(request):
 @login_required(login_url="login:login")
 def cancellation_dashboard_view(request):
     """Dedicated admin dashboard for reference-code cancellations, KPIs, and cancellation history."""
-    approved = is_approved_staff(request.user)
+    _, approved, super_admin = get_staff_permissions(request.user)
     today = get_today_date()
     tomorrow = today + timedelta(days=1)
     today_start, today_end = get_day_bounds(today)
@@ -423,19 +423,39 @@ def cancellation_dashboard_view(request):
         all_window_qs = all_window_qs.filter(reserved_for__lt=today_start)
 
     cancelled_window_qs = all_window_qs.filter(status="CANCELLED")
-    total_bookings_window = all_window_qs.count()
-    total_cancelled_window = cancelled_window_qs.count()
+    has_date_filter = bool(selected_date_obj or selected_date_scope)
+    if has_date_filter:
+        window_counts = all_window_qs.aggregate(
+            total_bookings=Count("id"),
+            total_cancelled=Count("id", filter=Q(status="CANCELLED")),
+        )
+        cancelled_today_count = Reservation.objects.filter(
+            status="CANCELLED",
+            cancelled_at__gte=today_start,
+            cancelled_at__lt=today_end,
+        ).count()
+    else:
+        window_counts = all_window_qs.aggregate(
+            total_bookings=Count("id"),
+            total_cancelled=Count("id", filter=Q(status="CANCELLED")),
+            cancelled_today=Count(
+                "id",
+                filter=Q(
+                    status="CANCELLED",
+                    cancelled_at__gte=today_start,
+                    cancelled_at__lt=today_end,
+                ),
+            ),
+        )
+        cancelled_today_count = window_counts["cancelled_today"] or 0
+
+    total_bookings_window = window_counts["total_bookings"] or 0
+    total_cancelled_window = window_counts["total_cancelled"] or 0
     cancellation_rate = (
         round((total_cancelled_window / total_bookings_window) * 100, 1)
         if total_bookings_window
         else 0.0
     )
-
-    cancelled_today_count = Reservation.objects.filter(
-        status="CANCELLED",
-        cancelled_at__gte=today_start,
-        cancelled_at__lt=today_end,
-    ).count()
 
     tables_released_today = TableStatusLog.objects.filter(
         changed_at__gte=today_start,
@@ -549,7 +569,7 @@ def cancellation_dashboard_view(request):
             "today": today,
             "tomorrow": tomorrow,
             "is_approved_staff": approved,
-            "is_super_admin": is_super_admin(request.user),
+            "is_super_admin": super_admin,
         },
     )
 
@@ -622,6 +642,7 @@ def audit_log_view(request):
 
     logs = qs[:100]
 
+    _, approved, super_admin = get_staff_permissions(request.user)
     return render(
         request,
         "reservations/audit.html",
@@ -633,7 +654,7 @@ def audit_log_view(request):
             "selected_source": selected_source,
             "selected_status": selected_status,
             "export_query": urlencode(export_params),
-            "is_approved_staff": is_approved_staff(request.user),
-            "is_super_admin": is_super_admin(request.user),
+            "is_approved_staff": approved,
+            "is_super_admin": super_admin,
         },
     )

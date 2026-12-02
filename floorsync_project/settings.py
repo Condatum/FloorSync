@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 
 import dj_database_url
@@ -108,9 +109,13 @@ if os.environ.get("DATABASE_URL"):
         "default": dj_database_url.parse(
             os.environ["DATABASE_URL"],
             conn_max_age=600,
+            conn_health_checks=True,
             ssl_require=True,
         )
     }
+    # Avoid multi-round-trip PostgreSQL server-side cursors on ModelChoiceField
+    # querysets (and stay compatible with Supabase PgBouncer poolers).
+    DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
 else:
     DATABASES = {
         'default': {
@@ -118,6 +123,23 @@ else:
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
+
+# Signed-cookie sessions eliminate a remote django_session DB round-trip on
+# every single page load (session payload is tiny: auth user id + theme pref).
+SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+
+CACHES = {
+    "default": (
+        {
+            "BACKEND": "django.core.cache.backends.dummy.DummyCache",
+        }
+        if "test" in sys.argv
+        else {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "floorsync-default-cache",
+        }
+    )
+}
 
 
 # Password validation

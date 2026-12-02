@@ -2,7 +2,7 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Count, ProtectedError, Q, Subquery
+from django.db.models import Count, ProtectedError
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -17,16 +17,21 @@ from apps.reservations.utils import (
     sync_todays_reservations_to_floor,
 )
 from apps.staff.utils import (
-    is_approved_staff,
+    get_staff_permissions,
     is_super_admin,
 )
 
+from .cache import (
+    bump_floor_cache_version,
+    get_cached_floor_snapshot,
+    get_cached_published_floor_plan,
+)
 from .forms import TableForm, ZoneForm
 from .models import FloorPlan, Table, Zone
 from .seed import seed_nocturnal_cebu
 
 
-def _get_published_floor_plan():
+def _load_published_floor_plan():
     floor_plan = (
         FloorPlan.objects.filter(is_published=True)
         .select_related("venue")
@@ -36,6 +41,10 @@ def _get_published_floor_plan():
     if not floor_plan:
         floor_plan = seed_nocturnal_cebu()
     return floor_plan
+
+
+def _get_published_floor_plan():
+    return get_cached_published_floor_plan(_load_published_floor_plan)
 
 
 TABLE_STATUS_LABELS = dict(Table.STATUSES)
@@ -55,74 +64,79 @@ def _compute_table_status_for_date(table, is_today, active_reservation):
 def _build_floor_snapshot(floor_plan, target_date=None):
     today = get_today_date()
     selected_date = target_date or today
-    is_today = selected_date == today
 
-    if is_today:
-        sync_todays_reservations_to_floor(floor_plan)
+    def _compute():
+        is_today = selected_date == today
 
-    active_by_table = get_active_reservations_for_date(floor_plan, selected_date)
+        active_by_table = get_active_reservations_for_date(floor_plan, selected_date)
+        if is_today:
+            synced = sync_todays_reservations_to_floor(floor_plan, active_today=active_by_table)
+            if synced:
+                bump_floor_cache_version()
 
-    zones = list(floor_plan.zones.order_by("sort_order", "id"))
-    tables = list(
-        Table.objects.filter(zone__floor_plan=floor_plan, is_visible=True)
-        .select_related("zone")
-        .prefetch_related("perks")
-        .order_by("zone__sort_order", "code")
-    )
-
-    status_counts = {
-        "total": len(tables),
-        "available": 0,
-        "reserved": 0,
-        "occupied": 0,
-        "blocked": 0,
-    }
-    zone_map = {
-        z.id: {
-            "id": z.id,
-            "name": z.name,
-            "zone_type": z.zone_type,
-            "display_color": z.display_color,
-            "available_count": 0,
-            "total_count": 0,
-        }
-        for z in zones
-    }
-
-    table_items = []
-    for table in tables:
-        active_res = active_by_table.get(table.id)
-        effective_status = _compute_table_status_for_date(table, is_today, active_res)
-        effective_display = TABLE_STATUS_LABELS.get(effective_status, effective_status)
-
-        key = effective_status.lower()
-        if key in status_counts:
-            status_counts[key] += 1
-        if table.zone_id in zone_map:
-            zone_map[table.zone_id]["total_count"] += 1
-            if effective_status == "AVAILABLE":
-                zone_map[table.zone_id]["available_count"] += 1
-
-        perk_names = [perk.name for perk in table.perks.all()]
-        table_items.append(
-            {
-                "obj": table,
-                "effective_status": effective_status,
-                "effective_status_display": effective_display,
-                "perks_text": ", ".join(perk_names) if perk_names else "Standard Seating",
-            }
+        zones = list(floor_plan.zones.order_by("sort_order", "id"))
+        tables = list(
+            Table.objects.filter(zone__floor_plan=floor_plan, is_visible=True)
+            .select_related("zone")
+            .prefetch_related("perks")
+            .order_by("zone__sort_order", "code")
         )
 
-    zone_stats = [zone_map[z.id] for z in zones]
-    return {
-        "today": today,
-        "selected_date": selected_date,
-        "is_today": is_today,
-        "zones": zones,
-        "zone_stats": zone_stats,
-        "table_items": table_items,
-        "status_counts": status_counts,
-    }
+        status_counts = {
+            "total": len(tables),
+            "available": 0,
+            "reserved": 0,
+            "occupied": 0,
+            "blocked": 0,
+        }
+        zone_map = {
+            z.id: {
+                "id": z.id,
+                "name": z.name,
+                "zone_type": z.zone_type,
+                "display_color": z.display_color,
+                "available_count": 0,
+                "total_count": 0,
+            }
+            for z in zones
+        }
+
+        table_items = []
+        for table in tables:
+            active_res = active_by_table.get(table.id)
+            effective_status = _compute_table_status_for_date(table, is_today, active_res)
+            effective_display = TABLE_STATUS_LABELS.get(effective_status, effective_status)
+
+            key = effective_status.lower()
+            if key in status_counts:
+                status_counts[key] += 1
+            if table.zone_id in zone_map:
+                zone_map[table.zone_id]["total_count"] += 1
+                if effective_status == "AVAILABLE":
+                    zone_map[table.zone_id]["available_count"] += 1
+
+            perk_names = [perk.name for perk in table.perks.all()]
+            table_items.append(
+                {
+                    "obj": table,
+                    "effective_status": effective_status,
+                    "effective_status_display": effective_display,
+                    "perks_text": ", ".join(perk_names) if perk_names else "Standard Seating",
+                }
+            )
+
+        zone_stats = [zone_map[z.id] for z in zones]
+        return {
+            "today": today,
+            "selected_date": selected_date,
+            "is_today": is_today,
+            "zones": zones,
+            "zone_stats": zone_stats,
+            "table_items": table_items,
+            "status_counts": status_counts,
+        }
+
+    return get_cached_floor_snapshot(floor_plan, selected_date, _compute)
 
 
 def public_map_view(request):
@@ -132,6 +146,7 @@ def public_map_view(request):
     selected_date = parse_service_date(request.GET.get("date"), default=today)
     snapshot = _build_floor_snapshot(floor_plan, target_date=selected_date)
 
+    _, approved, super_admin = get_staff_permissions(request.user)
     return render(
         request,
         "venue/public_map.html",
@@ -145,8 +160,8 @@ def public_map_view(request):
             "zone_stats": snapshot["zone_stats"],
             "table_items": snapshot["table_items"],
             "status_counts": snapshot["status_counts"],
-            "is_approved_staff": is_approved_staff(request.user),
-            "is_super_admin": is_super_admin(request.user),
+            "is_approved_staff": approved,
+            "is_super_admin": super_admin,
         },
     )
 
@@ -204,8 +219,7 @@ def floor_status_api_view(request):
 def admin_hub_view(request):
     """Approved-staff single-tap table status control hub with date-aware schedule preview."""
     floor_plan = _get_published_floor_plan()
-    approved = is_approved_staff(request.user)
-    super_admin = is_super_admin(request.user)
+    _, approved, super_admin = get_staff_permissions(request.user)
 
     today = get_today_date()
     raw_date = request.GET.get("date", "").strip()
@@ -276,10 +290,9 @@ def admin_hub_view(request):
         )
         return _redirect_hub()
 
-    if is_today:
-        sync_todays_reservations_to_floor(floor_plan)
-
     active_by_table = get_active_reservations_for_date(floor_plan, selected_date)
+    if is_today:
+        sync_todays_reservations_to_floor(floor_plan, active_today=active_by_table)
     _, tomorrow_start = get_day_bounds(today)
     upcoming_counts = dict(
         Reservation.objects.filter(
@@ -316,22 +329,23 @@ def admin_hub_view(request):
         "blocked": sum(1 for t in all_tables if t.effective_status == "BLOCKED"),
     }
 
-    filtered_qs = all_tables_qs
+    tables = all_tables
     if selected_zone.isdigit():
-        filtered_qs = filtered_qs.filter(zone_id=int(selected_zone))
+        zone_id_int = int(selected_zone)
+        tables = [t for t in tables if t.zone_id == zone_id_int]
     if selected_booking in ("with_reservations", "never_reserved"):
-        reserved_table_ids = Reservation.objects.values("table_id")
+        reserved_ids = set(Reservation.objects.values_list("table_id", flat=True).distinct())
         if selected_booking == "with_reservations":
-            filtered_qs = filtered_qs.filter(id__in=Subquery(reserved_table_ids))
+            tables = [t for t in tables if t.id in reserved_ids]
         else:
-            filtered_qs = filtered_qs.exclude(id__in=Subquery(reserved_table_ids))
+            tables = [t for t in tables if t.id not in reserved_ids]
     if search_query:
-        filtered_qs = filtered_qs.filter(
-            Q(code__icontains=search_query) | Q(label__icontains=search_query)
-        )
-
-    matched_ids = set(filtered_qs.values_list("id", flat=True))
-    tables = [t for t in all_tables if t.id in matched_ids]
+        q_lower = search_query.lower()
+        tables = [
+            t
+            for t in tables
+            if q_lower in (t.code or "").lower() or q_lower in (t.label or "").lower()
+        ]
     if selected_status in dict(Table.STATUSES):
         tables = [t for t in tables if t.effective_status == selected_status]
 
@@ -465,11 +479,10 @@ def spatial_manage_view(request):
                 return redirect("venue:spatial_manage")
             editing_table = instance
 
-    zones = floor_plan.zones.order_by("sort_order", "id")
+    zones = list(floor_plan.zones.order_by("sort_order", "id"))
     tables = (
         Table.objects.filter(zone__floor_plan=floor_plan)
         .select_related("zone")
-        .prefetch_related("perks")
         .order_by("zone__sort_order", "code")
     )
 
