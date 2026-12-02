@@ -167,6 +167,64 @@
         color: var(--text-secondary);
     }
 
+    .ref-handoff-banner {
+        background: rgba(6, 182, 212, 0.1);
+        border: 1px solid rgba(6, 182, 212, 0.45);
+        border-radius: 12px;
+        padding: 1rem 1.2rem;
+        margin-bottom: 1.25rem;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.85rem;
+    }
+
+    .ref-handoff-code {
+        font-size: 1.25rem;
+        font-weight: 800;
+        letter-spacing: 0.06em;
+        color: var(--accent-cyan);
+    }
+
+    .btn-copy-inline {
+        margin-left: 0.35rem;
+        padding: 0.15rem 0.45rem;
+        font-size: 0.72rem;
+        font-weight: 600;
+        border-radius: 6px;
+        border: 1px solid var(--bg-card-border);
+        background: var(--bg-secondary);
+        color: var(--text-primary);
+        cursor: pointer;
+    }
+
+    .btn-copy-inline:hover {
+        border-color: var(--accent-cyan);
+        color: var(--accent-cyan);
+    }
+
+    .badge-cancelled-final {
+        display: inline-block;
+        padding: 0.18rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 700;
+        background: rgba(239, 68, 68, 0.16);
+        border: 1px solid rgba(239, 68, 68, 0.45);
+        color: #f87171;
+    }
+
+    .btn-cancel-link {
+        border-color: rgba(239, 68, 68, 0.45);
+        color: #f87171;
+    }
+
+    .btn-cancel-link:hover {
+        background: rgba(239, 68, 68, 0.12);
+        border-color: rgba(239, 68, 68, 0.7);
+    }
+
     @container (width < 600px) {
         .data-table td:nth-child(7)::before {
             content: var(--label-7, "") ": ";
@@ -187,6 +245,7 @@
             </p>
         </div>
         <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+            <a href="{% url 'reservations:cancellations' %}" class="btn-secondary fs-btn">Cancellations</a>
             <a href="{% url 'reservations:audit' %}" class="btn-secondary fs-btn">Audit Ledger</a>
             <a href="{% url 'venue:admin_hub' %}" class="btn-secondary fs-btn">Admin Hub</a>
             <a href="{% url 'venue:public_map' %}" class="btn-secondary fs-btn">Live Floor Map</a>
@@ -201,6 +260,41 @@
                 <a href="{% url 'staff:vetting' %}" class="nav-link">Staff Vetting</a>.
             </div>
         </div>
+    {% endif %}
+
+    {% if last_created_reservation %}
+        <section class="ref-handoff-banner" aria-label="New reservation reference code ready to send">
+            <div>
+                <div style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-secondary);">
+                    Reference Code Ready to Send to Guest
+                </div>
+                <div class="ref-handoff-code">
+                    <code>{{ last_created_reservation.reference_code }}</code>
+                </div>
+                <div style="font-size: 0.85rem; color: var(--text-secondary); margin-top: 0.2rem;">
+                    {{ last_created_reservation.guest_name }} &bull; Table {{ last_created_reservation.table.code }} ({{ last_created_reservation.table.zone.name }}) &bull; {{ last_created_reservation.reserved_for|date:"Y-m-d H:i" }}
+                </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+                <button
+                    type="button"
+                    class="btn-primary fs-btn"
+                    style="width: auto; margin-top: 0;"
+                    data-copy-text="{{ last_created_reservation.reference_code }}"
+                    data-copy-label="Copy Ref Code"
+                >
+                    Copy Ref Code
+                </button>
+                <button
+                    type="button"
+                    class="btn-secondary fs-btn"
+                    data-copy-text="Your reservation is logged! Reference Code: {{ last_created_reservation.reference_code }} | Guest: {{ last_created_reservation.guest_name }} | Table: {{ last_created_reservation.table.code }} ({{ last_created_reservation.table.zone.name }}) | Schedule: {{ last_created_reservation.reserved_for|date:'Y-m-d H:i' }} | Party: {{ last_created_reservation.party_size }} pax. Please keep this reference code and message us if you need to cancel (cancellations are final; deposits are non-refundable)."
+                    data-copy-label="Copy Guest Message"
+                >
+                    Copy Guest Message
+                </button>
+            </div>
+        </section>
     {% endif %}
 
     <div class="res-kpi-grid" aria-label="Reservation and deposit metrics">
@@ -369,7 +463,16 @@
                 {% for res in reservations %}
                 <tr>
                     <th scope="row">
-                        <code>{{ res.reference_code }}</code>
+                        <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem;">
+                            <code>{{ res.reference_code }}</code>
+                            <button
+                                type="button"
+                                class="btn-copy-inline"
+                                data-copy-text="{{ res.reference_code }}"
+                                data-copy-label="Copy"
+                                aria-label="Copy reference code {{ res.reference_code }}"
+                            >Copy</button>
+                        </div>
                         <div style="font-size: 0.75rem; font-weight: 400; color: var(--text-muted);">
                             by {{ res.created_by.username }}
                         </div>
@@ -400,31 +503,46 @@
                     </td>
                     <td><strong>{{ res.get_status_display }}</strong></td>
                     <td>
-                        <form method="post" action="{% url 'reservations:list' %}" class="inline-update-form">
-                            {% csrf_token %}
-                            <input type="hidden" name="action" value="update">
-                            <input type="hidden" name="reservation_id" value="{{ res.id }}">
-                            {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
-                            {% if selected_status %}<input type="hidden" name="status_filter" value="{{ selected_status }}">{% endif %}
-                            {% if selected_payment %}<input type="hidden" name="payment" value="{{ selected_payment }}">{% endif %}
-                            {% if selected_date %}<input type="hidden" name="date" value="{{ selected_date }}">{% endif %}
-                            {% if selected_date_scope %}<input type="hidden" name="date_scope" value="{{ selected_date_scope }}">{% endif %}
-                            <label class="visually-hidden" for="status-{{ res.id }}">Status for {{ res.reference_code }}</label>
-                            <select id="status-{{ res.id }}" name="status" class="form-input" {% if not is_approved_staff %}disabled{% endif %}>
-                                {% for status_key, status_label in status_choices %}
-                                    <option value="{{ status_key }}" {% if res.status == status_key %}selected{% endif %}>
-                                        {{ status_label }}
-                                    </option>
-                                {% endfor %}
-                            </select>
-                            <label class="form-label checkbox-row" style="min-height: 44px; margin: 0;">
-                                <input type="checkbox" name="payment_verified" {% if res.payment_verified %}checked{% endif %} {% if not is_approved_staff %}disabled{% endif %}>
-                                <span>Verified</span>
-                            </label>
-                            <button type="submit" class="btn-secondary fs-btn" {% if not is_approved_staff %}disabled{% endif %}>
-                                Update
-                            </button>
-                        </form>
+                        {% if res.is_cancelled %}
+                            <div style="display: flex; flex-direction: column; gap: 0.25rem;">
+                                <div><span class="badge-cancelled-final">Cancelled (Final)</span></div>
+                                {% if res.cancellation_reason %}
+                                    <div style="font-size: 0.76rem; color: var(--text-secondary);">{{ res.get_cancellation_reason_display }}</div>
+                                {% endif %}
+                                <a href="{% url 'reservations:cancellations' %}?ref={{ res.reference_code }}" class="nav-link" style="font-size: 0.78rem;">View Details &rarr;</a>
+                            </div>
+                        {% else %}
+                            <form method="post" action="{% url 'reservations:list' %}" class="inline-update-form">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="update">
+                                <input type="hidden" name="reservation_id" value="{{ res.id }}">
+                                {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
+                                {% if selected_status %}<input type="hidden" name="status_filter" value="{{ selected_status }}">{% endif %}
+                                {% if selected_payment %}<input type="hidden" name="payment" value="{{ selected_payment }}">{% endif %}
+                                {% if selected_date %}<input type="hidden" name="date" value="{{ selected_date }}">{% endif %}
+                                {% if selected_date_scope %}<input type="hidden" name="date_scope" value="{{ selected_date_scope }}">{% endif %}
+                                <label class="visually-hidden" for="status-{{ res.id }}">Status for {{ res.reference_code }}</label>
+                                <select id="status-{{ res.id }}" name="status" class="form-input" {% if not is_approved_staff %}disabled{% endif %}>
+                                    {% for status_key, status_label in inline_status_choices %}
+                                        <option value="{{ status_key }}" {% if res.status == status_key %}selected{% endif %}>
+                                            {{ status_label }}
+                                        </option>
+                                    {% endfor %}
+                                </select>
+                                <label class="form-label checkbox-row" style="min-height: 44px; margin: 0;">
+                                    <input type="checkbox" name="payment_verified" {% if res.payment_verified %}checked{% endif %} {% if not is_approved_staff %}disabled{% endif %}>
+                                    <span>Verified</span>
+                                </label>
+                                <button type="submit" class="btn-secondary fs-btn" {% if not is_approved_staff %}disabled{% endif %}>
+                                    Update
+                                </button>
+                                {% if is_approved_staff %}
+                                    <a href="{% url 'reservations:cancellations' %}?ref={{ res.reference_code }}" class="btn-secondary fs-btn btn-cancel-link">
+                                        Cancel
+                                    </a>
+                                {% endif %}
+                            </form>
+                        {% endif %}
                     </td>
                 </tr>
                 {% empty %}
@@ -440,4 +558,27 @@
         <a href="{% url 'home:home' %}" class="nav-link">&larr; Back to Home</a>
     </div>
 </div>
+<script>
+    (function () {
+        document.querySelectorAll("[data-copy-text]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                const text = btn.getAttribute("data-copy-text") || "";
+                const defaultLabel = btn.getAttribute("data-copy-label") || btn.textContent.trim();
+                const showCopied = function () {
+                    btn.textContent = "Copied!";
+                    window.setTimeout(function () {
+                        btn.textContent = defaultLabel;
+                    }, 1600);
+                };
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(text).then(showCopied).catch(function () {
+                        window.prompt("Copy to clipboard:", text);
+                    });
+                } else {
+                    window.prompt("Copy to clipboard:", text);
+                }
+            });
+        });
+    })();
+</script>
 {% endblock %}

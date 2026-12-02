@@ -84,7 +84,7 @@ def get_active_reservations_for_date(floor_plan, target_date):
     return by_table
 
 
-def sync_table_for_reservation(reservation, user, ip_address=None):
+def sync_table_for_reservation(reservation, user, ip_address=None, note=None):
     """Sync linked Table.status ONLY when the reservation is for today's service date."""
     res_date = get_reservation_date(reservation.reserved_for)
     if res_date != get_today_date():
@@ -113,6 +113,7 @@ def sync_table_for_reservation(reservation, user, ip_address=None):
     table.status_updated_by = user
     table.save(update_fields=["status", "status_updated_at", "status_updated_by"])
 
+    log_note = note or f"Reservation {reservation.reference_code} ({reservation.status})"
     TableStatusLog.objects.create(
         table=table,
         reservation=reservation,
@@ -120,10 +121,52 @@ def sync_table_for_reservation(reservation, user, ip_address=None):
         new_status=target_status,
         changed_by=user,
         source="ADMIN_HUB",
-        note=f"Reservation {reservation.reference_code} ({reservation.status})",
+        note=log_note[:255],
         ip_address=ip_address,
     )
     return True
+
+
+def cancel_reservation(reservation, user, reason, notes="", ip_address=None):
+    """Permanently cancel a reservation from any non-cancelled status and sync table state."""
+    if reservation.status == "CANCELLED":
+        raise ValueError(f"Reservation {reservation.reference_code} is already cancelled. Cancellation is final.")
+
+    valid_reasons = dict(Reservation.CANCELLATION_REASONS)
+    if reason not in valid_reasons:
+        raise ValueError("Invalid cancellation reason selected.")
+
+    previous_status = reservation.status
+    clean_notes = (notes or "").strip()
+
+    reservation.status = "CANCELLED"
+    reservation.cancelled_at = timezone.now()
+    reservation.cancelled_by = user
+    reservation.cancellation_reason = reason
+    reservation.cancellation_notes = clean_notes
+    reservation.save(
+        update_fields=[
+            "status",
+            "cancelled_at",
+            "cancelled_by",
+            "cancellation_reason",
+            "cancellation_notes",
+            "updated_at",
+        ]
+    )
+
+    reason_label = valid_reasons[reason]
+    audit_note = f"Cancelled {reservation.reference_code} ({reason_label})"
+    if clean_notes:
+        audit_note = f"{audit_note}: {clean_notes}"
+
+    synced = sync_table_for_reservation(
+        reservation,
+        user,
+        ip_address=ip_address,
+        note=audit_note,
+    )
+    return synced, previous_status
 
 
 def sync_todays_reservations_to_floor(floor_plan):

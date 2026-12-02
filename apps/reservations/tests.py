@@ -331,3 +331,182 @@ class ReservationsAndAuditTests(TestCase):
         self.assertEqual(len(date_filtered.context["reservations"]), 1)
         self.assertContains(date_filtered, "Future VIP")
         self.assertNotContains(date_filtered, "Tonight VIP")
+
+    def test_instant_reference_code_handoff_banner_after_creation(self):
+        self.client.force_login(self.approved_staff)
+        today = timezone.localdate()
+
+        resp = self.client.post(
+            reverse("reservations:list"),
+            {
+                "action": "create",
+                "table": self.table.id,
+                "guest_name": "Handoff Guest",
+                "guest_contact": "+639171112233",
+                "party_size": 4,
+                "reserved_for": f"{today.isoformat()}T21:00",
+                "deposit_amount": "5000.00",
+                "payment_verified": "on",
+                "status": "CONFIRMED",
+                "remarks": "",
+            },
+            follow=True,
+        )
+        res = Reservation.objects.get(guest_name="Handoff Guest")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Reference Code Ready to Send to Guest")
+        self.assertContains(resp, res.reference_code)
+        self.assertContains(resp, "Copy Guest Message")
+
+        # Banner is one-shot from session and disappears on subsequent reload
+        reload_resp = self.client.get(reverse("reservations:list"))
+        self.assertNotContains(reload_resp, "Reference Code Ready to Send to Guest")
+
+    def test_cancellation_dashboard_workflow_finality_and_kpi_exclusion(self):
+        today = timezone.localdate()
+        now_dt = timezone.now()
+
+        # Create a confirmed reservation with verified deposit for today
+        self.client.force_login(self.approved_staff)
+        self.client.post(
+            reverse("reservations:list"),
+            {
+                "action": "create",
+                "table": self.table.id,
+                "guest_name": "Cancel Me VIP",
+                "guest_contact": "+639170001111",
+                "party_size": 5,
+                "reserved_for": f"{today.isoformat()}T22:00",
+                "deposit_amount": "7500.00",
+                "payment_verified": "on",
+                "status": "CONFIRMED",
+                "remarks": "",
+            },
+        )
+        res = Reservation.objects.get(guest_name="Cancel Me VIP")
+        self.table.refresh_from_db()
+        self.assertEqual(self.table.status, "RESERVED")
+
+        # Pending staff is blocked from cancelling
+        self.client.force_login(self.pending_staff)
+        blocked_resp = self.client.post(
+            reverse("reservations:cancellations"),
+            {
+                "reference_code": res.reference_code,
+                "cancellation_reason": "GUEST_REQUEST",
+                "cancellation_notes": "Guest messaged on FB",
+            },
+            follow=True,
+        )
+        self.assertContains(blocked_resp, "must be APPROVED")
+        res.refresh_from_db()
+        self.assertEqual(res.status, "CONFIRMED")
+
+        # Approved staff looks up by lowercase ref code and cancels
+        self.client.force_login(self.approved_staff)
+        lookup_resp = self.client.get(
+            reverse("reservations:cancellations"),
+            {"ref": res.reference_code.lower()},
+        )
+        self.assertEqual(lookup_resp.status_code, 200)
+        self.assertEqual(lookup_resp.context["lookup_reservation"].pk, res.pk)
+
+        cancel_resp = self.client.post(
+            reverse("reservations:cancellations"),
+            {
+                "reference_code": res.reference_code.lower(),
+                "cancellation_reason": "GUEST_REQUEST",
+                "cancellation_notes": "Cancelled via Facebook message",
+            },
+            follow=True,
+        )
+        self.assertEqual(cancel_resp.status_code, 200)
+        res.refresh_from_db()
+        self.assertEqual(res.status, "CANCELLED")
+        self.assertEqual(res.cancelled_by, self.approved_staff)
+        self.assertIsNotNone(res.cancelled_at)
+        self.assertEqual(res.cancellation_reason, "GUEST_REQUEST")
+        self.assertEqual(res.cancellation_notes, "Cancelled via Facebook message")
+
+        # Table is released back to AVAILABLE and audit log records reason
+        self.table.refresh_from_db()
+        self.assertEqual(self.table.status, "AVAILABLE")
+        latest_log = TableStatusLog.objects.order_by("-changed_at", "-id").first()
+        self.assertEqual(latest_log.new_status, "AVAILABLE")
+        self.assertIn("Guest Request", latest_log.note)
+
+        # Finality: cannot un-cancel from Reservations list or re-cancel on Cancellation Dashboard
+        uncancel_resp = self.client.post(
+            reverse("reservations:list"),
+            {
+                "action": "update",
+                "reservation_id": res.id,
+                "status": "CONFIRMED",
+                "payment_verified": "on",
+            },
+            follow=True,
+        )
+        self.assertContains(uncancel_resp, "Cancellation is final")
+        res.refresh_from_db()
+        self.assertEqual(res.status, "CANCELLED")
+
+        recancel_resp = self.client.post(
+            reverse("reservations:cancellations"),
+            {
+                "reference_code": res.reference_code,
+                "cancellation_reason": "OTHER",
+            },
+            follow=True,
+        )
+        self.assertContains(recancel_resp, "already cancelled")
+
+        # Deposit KPI exclusion: cancelled booking's verified deposit must NOT count
+        list_resp = self.client.get(reverse("reservations:list"))
+        self.assertEqual(list_resp.context["kpis"]["verified_count"], 0)
+        self.assertEqual(list_resp.context["kpis"]["verified_deposit_total"], 0)
+
+        # All statuses can be cancelled (e.g., COMPLETED and NO_SHOW)
+        completed_res = Reservation.objects.create(
+            table=self.table,
+            reference_code="FS-COMP01",
+            guest_name="Completed Guest",
+            guest_contact="+639170002222",
+            party_size=2,
+            reserved_for=now_dt - timedelta(days=1),
+            deposit_amount=2000,
+            payment_verified=True,
+            status="COMPLETED",
+            created_by=self.approved_staff,
+        )
+        self.client.post(
+            reverse("reservations:cancellations"),
+            {
+                "reference_code": "FS-COMP01",
+                "cancellation_reason": "DUPLICATE_BOOKING",
+                "cancellation_notes": "Logged twice",
+            },
+        )
+        completed_res.refresh_from_db()
+        self.assertEqual(completed_res.status, "CANCELLED")
+        self.assertEqual(completed_res.cancellation_reason, "DUPLICATE_BOOKING")
+
+        # Dashboard KPIs, reason filter, and CSV export
+        dash_resp = self.client.get(
+            reverse("reservations:cancellations"),
+            {"reason": "DUPLICATE_BOOKING"},
+        )
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertEqual(len(dash_resp.context["cancellations"]), 1)
+        self.assertEqual(dash_resp.context["kpis"]["total_cancelled"], 2)
+        self.assertEqual(dash_resp.context["kpis"]["cancelled_today"], 2)
+        self.assertEqual(dash_resp.context["kpis"]["tables_released_today"], 1)
+
+        csv_resp = self.client.get(
+            reverse("reservations:cancellations"),
+            {"export": "csv"},
+        )
+        self.assertEqual(csv_resp.status_code, 200)
+        self.assertEqual(csv_resp["Content-Type"], "text/csv")
+        csv_body = csv_resp.content.decode("utf-8")
+        self.assertIn(res.reference_code, csv_body)
+        self.assertIn("Guest Request", csv_body)

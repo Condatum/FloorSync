@@ -101,6 +101,9 @@ class ReservationForm(forms.ModelForm):
         self.fields["table"].queryset = Table.objects.select_related("zone").order_by(
             "zone__sort_order", "code"
         )
+        self.fields["status"].choices = [
+            (key, label) for key, label in Reservation.STATUSES if key != "CANCELLED"
+        ]
 
     def clean(self):
         cleaned_data = super().clean()
@@ -123,3 +126,41 @@ class ReservationForm(forms.ModelForm):
                 )
 
         return cleaned_data
+
+
+class CancellationForm(forms.Form):
+    reference_code = forms.CharField(
+        max_length=12,
+        widget=forms.TextInput(
+            attrs={
+                "class": "form-input",
+                "placeholder": "e.g. FS-A1B2C3",
+                "autocomplete": "off",
+                "autocapitalize": "characters",
+                "spellcheck": "false",
+            }
+        ),
+    )
+    cancellation_reason = forms.ChoiceField(
+        choices=Reservation.CANCELLATION_REASONS,
+        widget=forms.Select(
+            attrs={
+                "class": "form-input",
+                "autocomplete": "off",
+            }
+        ),
+    )
+    cancellation_notes = forms.CharField(
+        required=False,
+        widget=forms.Textarea(
+            attrs={
+                "class": "form-input",
+                "rows": 2,
+                "placeholder": "Optional context from guest message or staff handoff",
+                "autocomplete": "off",
+            }
+        ),
+    )
+
+    def clean_reference_code(self):
+        return self.cleaned_data["reference_code"].strip().upper()

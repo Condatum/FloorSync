@@ -182,6 +182,11 @@
             <span class="command-card-desc">Manage VIP bookings, guest arrivals, party sizes, and table assignments.</span>
             <span class="command-card-meta">/reservations/</span>
         </a>
+        <a href="{% url 'reservations:cancellations' %}" class="command-card">
+            <span class="command-card-title">Cancellations &rarr;</span>
+            <span class="command-card-desc">Look up guest reference codes, process final cancellations, and review cancellation metrics.</span>
+            <span class="command-card-meta">/reservations/cancellations/</span>
+        </a>
         <a href="{% url 'reservations:audit' %}" class="command-card">
             <span class="command-card-title">Audit Logs &rarr;</span>
             <span class="command-card-desc">Chronological trail of table status transitions and staff verification actions.</span>

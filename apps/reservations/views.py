@@ -14,11 +14,12 @@ from django.shortcuts import get_object_or_404, redirect, render
 from apps.staff.utils import is_approved_staff, is_super_admin
 from apps.venue.models import Table
 
-from .forms import ReservationForm
+from .forms import CancellationForm, ReservationForm
 from .models import Reservation, TableStatusLog
 from .utils import (
     ACTIVE_RESERVATION_STATUSES,
     RESERVATION_TO_TABLE_STATUS,
+    cancel_reservation,
     find_conflicting_reservation,
     get_day_bounds,
     get_reservation_date,
@@ -82,9 +83,46 @@ def reservation_list_view(request):
         if action == "update":
             reservation_id = request.POST.get("reservation_id")
             res = get_object_or_404(Reservation, pk=reservation_id)
+            if res.status == "CANCELLED":
+                messages.error(
+                    request,
+                    f"Reservation {res.reference_code} is already cancelled. Cancellation is final and cannot be modified.",
+                )
+                return _redirect_list()
+
             new_status = request.POST.get("status", res.status)
             if new_status not in dict(Reservation.STATUSES):
                 messages.error(request, "Invalid reservation status selected.")
+                return _redirect_list()
+
+            if new_status == "CANCELLED":
+                reason = request.POST.get("cancellation_reason", "").strip() or "GUEST_REQUEST"
+                notes = request.POST.get("cancellation_notes", "")
+                try:
+                    synced, _ = cancel_reservation(
+                        res,
+                        request.user,
+                        reason=reason,
+                        notes=notes,
+                        ip_address=ip_address,
+                    )
+                except ValueError as exc:
+                    messages.error(request, str(exc))
+                    return _redirect_list()
+
+                res_date = get_reservation_date(res.reserved_for)
+                if synced:
+                    messages.success(
+                        request,
+                        f"Cancelled {res.reference_code} (final) and synced Table {res.table.code} -> {res.table.status}.",
+                    )
+                elif res_date and res_date > today:
+                    messages.success(
+                        request,
+                        f"Cancelled advance reservation {res.reference_code} for {res_date.isoformat()} (tonight's live floor unchanged).",
+                    )
+                else:
+                    messages.success(request, f"Cancelled reservation {res.reference_code} (final).")
                 return _redirect_list()
 
             if new_status in ACTIVE_RESERVATION_STATUSES:
@@ -126,6 +164,7 @@ def reservation_list_view(request):
             res.reference_code = _generate_reference_code()
             res.created_by = request.user
             res.save()
+            request.session["last_created_reservation_id"] = res.id
 
             res_date = get_reservation_date(res.reserved_for)
             synced = _sync_table_for_reservation(res, request.user, ip_address=ip_address)
@@ -177,8 +216,8 @@ def reservation_list_view(request):
     kpi_agg = date_filtered_qs.aggregate(
         total_count=Count("id"),
         active_count=Count("id", filter=Q(status__in=["HELD", "CONFIRMED", "SEATED"])),
-        verified_count=Count("id", filter=Q(payment_verified=True)),
-        verified_deposit_total=Sum("deposit_amount", filter=Q(payment_verified=True)),
+        verified_count=Count("id", filter=Q(payment_verified=True) & ~Q(status="CANCELLED")),
+        verified_deposit_total=Sum("deposit_amount", filter=Q(payment_verified=True) & ~Q(status="CANCELLED")),
         seated_guests=Sum("party_size", filter=Q(status="SEATED")),
     )
     kpis = {
@@ -188,6 +227,15 @@ def reservation_list_view(request):
         "verified_deposit_total": kpi_agg["verified_deposit_total"] or Decimal("0.00"),
         "seated_guests": kpi_agg["seated_guests"] or 0,
     }
+
+    last_created_reservation = None
+    last_created_id = request.session.pop("last_created_reservation_id", None)
+    if last_created_id:
+        last_created_reservation = (
+            Reservation.objects.select_related("table", "table__zone")
+            .filter(pk=last_created_id)
+            .first()
+        )
 
     qs = date_filtered_qs.select_related("table", "table__zone", "created_by")
     if search_query:
@@ -226,19 +274,278 @@ def reservation_list_view(request):
             res.schedule_tag = "Past"
             res.schedule_tag_kind = "past"
 
+    inline_status_choices = [
+        (key, label) for key, label in Reservation.STATUSES if key != "CANCELLED"
+    ]
+
     return render(
         request,
         "reservations/list.html",
         {
             "form": form,
             "reservations": reservations,
+            "last_created_reservation": last_created_reservation,
             "status_choices": Reservation.STATUSES,
+            "inline_status_choices": inline_status_choices,
             "kpis": kpis,
             "search_query": search_query,
             "selected_status": selected_status,
             "selected_payment": selected_payment,
             "selected_date": selected_date,
             "selected_date_scope": selected_date_scope,
+            "today": today,
+            "tomorrow": tomorrow,
+            "is_approved_staff": approved,
+            "is_super_admin": is_super_admin(request.user),
+        },
+    )
+
+
+@login_required(login_url="login:login")
+def cancellation_dashboard_view(request):
+    """Dedicated admin dashboard for reference-code cancellations, KPIs, and cancellation history."""
+    approved = is_approved_staff(request.user)
+    today = get_today_date()
+    tomorrow = today + timedelta(days=1)
+    today_start, today_end = get_day_bounds(today)
+
+    if request.method == "POST":
+        next_params = {}
+        for key in ("q", "reason", "date", "date_scope"):
+            val = request.POST.get(key, "").strip()
+            if val:
+                next_params[key] = val
+
+        def _redirect_dashboard(extra_params=None):
+            params = dict(next_params)
+            if extra_params:
+                params.update(extra_params)
+            base_url = redirect("reservations:cancellations").url
+            if params:
+                return redirect(f"{base_url}?{urlencode(params)}")
+            return redirect("reservations:cancellations")
+
+        if not approved:
+            messages.error(
+                request,
+                "Your staff account must be APPROVED by a Super Admin before cancelling reservations.",
+            )
+            return _redirect_dashboard()
+
+        cancel_form = CancellationForm(request.POST)
+        if not cancel_form.is_valid():
+            messages.error(request, "Please provide a valid reference code and cancellation reason.")
+            return _redirect_dashboard()
+
+        ref_code = cancel_form.cleaned_data["reference_code"]
+        reason = cancel_form.cleaned_data["cancellation_reason"]
+        notes = cancel_form.cleaned_data["cancellation_notes"]
+        ip_address = request.META.get("REMOTE_ADDR")
+
+        res = (
+            Reservation.objects.select_related("table", "table__zone")
+            .filter(reference_code__iexact=ref_code)
+            .first()
+        )
+        if not res:
+            messages.error(request, f"No reservation found with reference code {ref_code}.")
+            return _redirect_dashboard({"ref": ref_code})
+
+        try:
+            synced, previous_status = cancel_reservation(
+                res,
+                request.user,
+                reason=reason,
+                notes=notes,
+                ip_address=ip_address,
+            )
+        except ValueError as exc:
+            messages.error(request, str(exc))
+            return _redirect_dashboard({"ref": res.reference_code})
+
+        res_date = get_reservation_date(res.reserved_for)
+        if synced:
+            messages.success(
+                request,
+                f"Cancelled {res.reference_code} (was {previous_status}; cancellation is final) "
+                f"and synced Table {res.table.code} -> {res.table.status}.",
+            )
+        elif res_date and res_date > today:
+            messages.success(
+                request,
+                f"Cancelled advance reservation {res.reference_code} for {res_date.isoformat()} "
+                "(final; tonight's live floor unchanged).",
+            )
+        else:
+            messages.success(
+                request,
+                f"Cancelled reservation {res.reference_code} (was {previous_status}; cancellation is final).",
+            )
+        return _redirect_dashboard()
+
+    lookup_ref = request.GET.get("ref", "").strip().upper()
+    lookup_reservation = None
+    lookup_error = ""
+    if lookup_ref:
+        lookup_reservation = (
+            Reservation.objects.select_related("table", "table__zone", "created_by", "cancelled_by")
+            .filter(reference_code__iexact=lookup_ref)
+            .first()
+        )
+        if not lookup_reservation:
+            lookup_error = f"No reservation found matching reference code {lookup_ref}."
+
+    cancel_form = CancellationForm(
+        initial={"reference_code": lookup_reservation.reference_code if lookup_reservation else lookup_ref}
+    )
+
+    search_query = request.GET.get("q", "").strip()
+    selected_reason = request.GET.get("reason", "").strip()
+    raw_date = request.GET.get("date", "").strip()
+    selected_date_obj = parse_service_date(raw_date, default=None)
+    selected_date = selected_date_obj.isoformat() if selected_date_obj else ""
+    selected_date_scope = request.GET.get("date_scope", "").strip()
+    if selected_date_obj:
+        selected_date_scope = ""
+
+    all_window_qs = Reservation.objects.all()
+    if selected_date_obj:
+        start, end = get_day_bounds(selected_date_obj)
+        all_window_qs = all_window_qs.filter(reserved_for__gte=start, reserved_for__lt=end)
+    elif selected_date_scope == "today":
+        all_window_qs = all_window_qs.filter(reserved_for__gte=today_start, reserved_for__lt=today_end)
+    elif selected_date_scope == "tomorrow":
+        start, end = get_day_bounds(tomorrow)
+        all_window_qs = all_window_qs.filter(reserved_for__gte=start, reserved_for__lt=end)
+    elif selected_date_scope == "upcoming":
+        all_window_qs = all_window_qs.filter(reserved_for__gte=today_start)
+    elif selected_date_scope == "past":
+        all_window_qs = all_window_qs.filter(reserved_for__lt=today_start)
+
+    cancelled_window_qs = all_window_qs.filter(status="CANCELLED")
+    total_bookings_window = all_window_qs.count()
+    total_cancelled_window = cancelled_window_qs.count()
+    cancellation_rate = (
+        round((total_cancelled_window / total_bookings_window) * 100, 1)
+        if total_bookings_window
+        else 0.0
+    )
+
+    cancelled_today_count = Reservation.objects.filter(
+        status="CANCELLED",
+        cancelled_at__gte=today_start,
+        cancelled_at__lt=today_end,
+    ).count()
+
+    tables_released_today = TableStatusLog.objects.filter(
+        changed_at__gte=today_start,
+        changed_at__lt=today_end,
+        new_status="AVAILABLE",
+        reservation__status="CANCELLED",
+    ).count()
+
+    reason_labels = dict(Reservation.CANCELLATION_REASONS)
+    top_reason_row = (
+        cancelled_window_qs.exclude(cancellation_reason="")
+        .values("cancellation_reason")
+        .annotate(reason_count=Count("id"))
+        .order_by("-reason_count", "cancellation_reason")
+        .first()
+    )
+    top_reason_label = (
+        reason_labels.get(top_reason_row["cancellation_reason"], top_reason_row["cancellation_reason"])
+        if top_reason_row
+        else "None yet"
+    )
+
+    kpis = {
+        "cancelled_today": cancelled_today_count,
+        "total_cancelled": total_cancelled_window,
+        "cancellation_rate": cancellation_rate,
+        "tables_released_today": tables_released_today,
+        "top_reason_label": top_reason_label,
+    }
+
+    qs = cancelled_window_qs.select_related(
+        "table", "table__zone", "created_by", "cancelled_by"
+    )
+    if search_query:
+        qs = qs.filter(
+            Q(reference_code__icontains=search_query)
+            | Q(guest_name__icontains=search_query)
+            | Q(guest_contact__icontains=search_query)
+            | Q(table__code__icontains=search_query)
+            | Q(cancelled_by__username__icontains=search_query)
+            | Q(cancellation_notes__icontains=search_query)
+        )
+    if selected_reason in reason_labels:
+        qs = qs.filter(cancellation_reason=selected_reason)
+
+    qs = qs.order_by("-cancelled_at", "-updated_at")
+
+    if request.GET.get("export") == "csv":
+        response = HttpResponse(content_type="text/csv")
+        response["Content-Disposition"] = 'attachment; filename="floorsync_cancellations.csv"'
+        writer = csv.writer(response)
+        writer.writerow(
+            [
+                "Reference Code",
+                "Guest Name",
+                "Guest Contact",
+                "Table",
+                "Zone",
+                "Reserved For",
+                "Cancelled At",
+                "Cancelled By",
+                "Reason",
+                "Notes",
+            ]
+        )
+        for res in qs[:500]:
+            writer.writerow(
+                [
+                    _safe_csv_cell(res.reference_code),
+                    _safe_csv_cell(res.guest_name),
+                    _safe_csv_cell(res.guest_contact),
+                    _safe_csv_cell(res.table.code),
+                    _safe_csv_cell(res.table.zone.name),
+                    res.reserved_for.strftime("%Y-%m-%d %H:%M"),
+                    res.cancelled_at.strftime("%Y-%m-%d %H:%M:%S") if res.cancelled_at else "",
+                    _safe_csv_cell(res.cancelled_by.username if res.cancelled_by else ""),
+                    _safe_csv_cell(res.get_cancellation_reason_display() if res.cancellation_reason else ""),
+                    _safe_csv_cell(res.cancellation_notes),
+                ]
+            )
+        return response
+
+    export_params = {"export": "csv"}
+    if search_query:
+        export_params["q"] = search_query
+    if selected_reason:
+        export_params["reason"] = selected_reason
+    if selected_date:
+        export_params["date"] = selected_date
+    if selected_date_scope:
+        export_params["date_scope"] = selected_date_scope
+
+    cancellations = list(qs[:50])
+
+    return render(
+        request,
+        "reservations/cancellations.html",
+        {
+            "cancel_form": cancel_form,
+            "lookup_ref": lookup_ref,
+            "lookup_reservation": lookup_reservation,
+            "lookup_error": lookup_error,
+            "cancellations": cancellations,
+            "reason_choices": Reservation.CANCELLATION_REASONS,
+            "kpis": kpis,
+            "search_query": search_query,
+            "selected_reason": selected_reason,
+            "selected_date": selected_date,
+            "selected_date_scope": selected_date_scope,
+            "export_query": urlencode(export_params),
             "today": today,
             "tomorrow": tomorrow,
             "is_approved_staff": approved,

@@ -1,0 +1,486 @@
+{% extends 'base.html' %}
+
+{% block title %}FloorSync — Cancellation Dashboard{% endblock %}
+{% block card_class %}xl{% endblock %}
+
+{% block extra_head %}
+<style>
+    .cancel-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 1.5rem;
+    }
+
+    .cancel-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 0.75rem;
+        margin-bottom: 1.25rem;
+    }
+
+    .cancel-kpi-card {
+        background: var(--bg-secondary);
+        border: 1px solid var(--bg-card-border);
+        border-radius: 10px;
+        padding: 0.85rem 1rem;
+    }
+
+    .cancel-kpi-label {
+        font-size: 0.72rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--text-secondary);
+    }
+
+    .cancel-kpi-value {
+        font-size: 1.35rem;
+        font-weight: 700;
+        color: var(--text-primary);
+    }
+
+    .cancel-kpi-value--reason {
+        font-size: 1rem;
+        margin-top: 0.2rem;
+    }
+
+    .cancel-panel {
+        background: var(--bg-secondary);
+        border: 1px solid var(--bg-card-border);
+        border-radius: 12px;
+        padding: 1.25rem;
+        margin-bottom: 1.5rem;
+    }
+
+    .lookup-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 0.75rem;
+        margin-bottom: 1rem;
+    }
+
+    .lookup-field {
+        flex: 1 1 240px;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+    }
+
+    .lookup-preview {
+        background: var(--bg-card);
+        border: 1px solid var(--bg-card-border);
+        border-radius: 10px;
+        padding: 1rem 1.15rem;
+        margin-bottom: 1rem;
+    }
+
+    .lookup-preview-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 0.75rem 1rem;
+        margin-top: 0.65rem;
+    }
+
+    .lookup-meta-label {
+        font-size: 0.72rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--text-secondary);
+    }
+
+    .lookup-meta-value {
+        font-size: 0.95rem;
+        font-weight: 600;
+        color: var(--text-primary);
+    }
+
+    .cancel-policy-note {
+        font-size: 0.82rem;
+        color: var(--text-secondary);
+        padding: 0.65rem 0.85rem;
+        border-radius: 8px;
+        background: rgba(239, 68, 68, 0.08);
+        border: 1px solid rgba(239, 68, 68, 0.3);
+        margin-bottom: 1rem;
+    }
+
+    .cancel-form-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 1rem;
+    }
+
+    .cancel-filter-form {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 0.75rem 1rem;
+        padding: 0.9rem 1rem;
+        margin-bottom: 1.25rem;
+        background: var(--bg-secondary);
+        border: 1px solid var(--bg-card-border);
+        border-radius: 10px;
+    }
+
+    .cancel-filter-field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        min-width: 155px;
+        flex: 1 1 155px;
+    }
+
+    .cancel-filter-field label {
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--text-secondary);
+    }
+
+    .cancel-filter-field .form-input {
+        min-height: 44px;
+        padding: 0.45rem 0.7rem;
+        font-size: max(1rem, 0.9rem);
+    }
+
+    .fs-btn {
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .btn-danger {
+        background: #dc2626;
+        color: #ffffff;
+        border: 1px solid rgba(239, 68, 68, 0.6);
+        border-radius: 8px;
+        padding: 0.65rem 1.2rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+        background: #b91c1c;
+    }
+
+    .btn-danger:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+
+    .badge-cancelled-final {
+        display: inline-block;
+        padding: 0.15rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 700;
+        background: rgba(239, 68, 68, 0.16);
+        border: 1px solid rgba(239, 68, 68, 0.45);
+        color: #f87171;
+    }
+
+    .badge-reason {
+        display: inline-block;
+        padding: 0.15rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 600;
+        background: rgba(148, 163, 184, 0.16);
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        color: var(--text-primary);
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div>
+    <div class="cancel-header">
+        <div>
+            <h1 class="page-title">Cancellation Dashboard</h1>
+            <p class="page-subtitle" style="margin-bottom: 0;">
+                Look up guest reference codes from chat, process final cancellations, and review cancellation history.
+            </p>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+            <a href="{% url 'reservations:cancellations' %}?{{ export_query }}" class="btn-secondary fs-btn">Export CSV</a>
+            <a href="{% url 'reservations:list' %}" class="btn-secondary fs-btn">Reservations</a>
+            <a href="{% url 'reservations:audit' %}" class="btn-secondary fs-btn">Audit Ledger</a>
+            <a href="{% url 'venue:admin_hub' %}" class="btn-secondary fs-btn">Admin Hub</a>
+        </div>
+    </div>
+
+    {% if not is_approved_staff %}
+        <div class="alert-box alert-error" role="status">
+            <div>
+                <strong>Gatekeeper Lock:</strong> Your staff account is not yet <strong>APPROVED</strong>.
+                Cancelling reservations is disabled until a Super Admin verifies your account in
+                <a href="{% url 'staff:vetting' %}" class="nav-link">Staff Vetting</a>.
+            </div>
+        </div>
+    {% endif %}
+
+    <div class="cancel-kpi-grid" aria-label="Cancellation metrics">
+        <div class="cancel-kpi-card">
+            <div class="cancel-kpi-label">Cancelled Today</div>
+            <div class="cancel-kpi-value" style="color: #f87171;">{{ kpis.cancelled_today }}</div>
+        </div>
+        <div class="cancel-kpi-card">
+            <div class="cancel-kpi-label">Total Cancelled</div>
+            <div class="cancel-kpi-value">{{ kpis.total_cancelled }}</div>
+        </div>
+        <div class="cancel-kpi-card">
+            <div class="cancel-kpi-label">Cancellation Rate</div>
+            <div class="cancel-kpi-value" style="color: #f59e0b;">{{ kpis.cancellation_rate }}%</div>
+        </div>
+        <div class="cancel-kpi-card">
+            <div class="cancel-kpi-label">Tables Released Today</div>
+            <div class="cancel-kpi-value" style="color: #10b981;">{{ kpis.tables_released_today }}</div>
+        </div>
+        <div class="cancel-kpi-card">
+            <div class="cancel-kpi-label">Top Reason</div>
+            <div class="cancel-kpi-value cancel-kpi-value--reason" style="color: var(--accent-cyan);">{{ kpis.top_reason_label }}</div>
+        </div>
+    </div>
+
+    <section class="cancel-panel" aria-labelledby="cancel-lookup-heading">
+        <h2 id="cancel-lookup-heading" style="font-size: 1.05rem; margin-bottom: 0.75rem; color: var(--accent-cyan);">
+            Cancel Reservation by Reference Code
+        </h2>
+
+        <form method="get" action="{% url 'reservations:cancellations' %}" class="lookup-row" aria-label="Look up reservation by reference code">
+            <div class="lookup-field">
+                <label class="form-label" for="lookup-ref-input">Step 1: Paste Guest Reference Code</label>
+                <input
+                    id="lookup-ref-input"
+                    type="search"
+                    name="ref"
+                    value="{{ lookup_ref }}"
+                    class="form-input"
+                    placeholder="e.g. FS-A1B2C3"
+                    autocorrect="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                >
+            </div>
+            <button type="submit" class="btn-secondary fs-btn">Look Up Booking</button>
+            {% if lookup_ref %}
+                <a href="{% url 'reservations:cancellations' %}" class="btn-secondary fs-btn">Reset</a>
+            {% endif %}
+        </form>
+
+        {% if lookup_error %}
+            <div class="alert-box alert-error" role="alert" style="margin-bottom: 1rem;">
+                <div>{{ lookup_error }}</div>
+            </div>
+        {% endif %}
+
+        {% if lookup_reservation %}
+            <div class="lookup-preview">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem;">
+                    <div>
+                        <strong style="font-size: 1rem;"><code>{{ lookup_reservation.reference_code }}</code></strong>
+                        &mdash; {{ lookup_reservation.guest_name }} ({{ lookup_reservation.party_size }} pax)
+                    </div>
+                    {% if lookup_reservation.is_cancelled %}
+                        <span class="badge-cancelled-final">Already Cancelled (Final)</span>
+                    {% else %}
+                        <span class="badge-reason">Current Status: {{ lookup_reservation.get_status_display }}</span>
+                    {% endif %}
+                </div>
+                <div class="lookup-preview-grid">
+                    <div>
+                        <div class="lookup-meta-label">Table &amp; Zone</div>
+                        <div class="lookup-meta-value">{{ lookup_reservation.table.code }} ({{ lookup_reservation.table.zone.name }})</div>
+                    </div>
+                    <div>
+                        <div class="lookup-meta-label">Scheduled For</div>
+                        <div class="lookup-meta-value">{{ lookup_reservation.reserved_for|date:"Y-m-d H:i" }}</div>
+                    </div>
+                    <div>
+                        <div class="lookup-meta-label">Guest Contact</div>
+                        <div class="lookup-meta-value">{{ lookup_reservation.guest_contact }}</div>
+                    </div>
+                    <div>
+                        <div class="lookup-meta-label">Deposit</div>
+                        <div class="lookup-meta-value">
+                            ₱{{ lookup_reservation.deposit_amount|floatformat:2 }}
+                            ({% if lookup_reservation.payment_verified %}Verified{% else %}Pending{% endif %})
+                        </div>
+                    </div>
+                </div>
+                {% if lookup_reservation.is_cancelled %}
+                    <div style="margin-top: 0.75rem; font-size: 0.85rem; color: var(--text-secondary);">
+                        Cancelled{% if lookup_reservation.cancelled_at %} on {{ lookup_reservation.cancelled_at|date:"Y-m-d H:i" }}{% endif %}{% if lookup_reservation.cancelled_by %} by <strong>{{ lookup_reservation.cancelled_by.username }}</strong>{% endif %}{% if lookup_reservation.cancellation_reason %} &mdash; {{ lookup_reservation.get_cancellation_reason_display }}{% endif %}.
+                        {% if lookup_reservation.cancellation_notes %}<div>Note: {{ lookup_reservation.cancellation_notes }}</div>{% endif %}
+                    </div>
+                {% endif %}
+            </div>
+        {% endif %}
+
+        {% if not lookup_reservation or not lookup_reservation.is_cancelled %}
+            <div class="cancel-policy-note">
+                <strong>Policy Reminder:</strong> Cancellations are <strong>final</strong> and cannot be reversed.
+                Refunds are <strong>not</strong> handled in FloorSync, and cancelled bookings are excluded from verified deposit totals.
+            </div>
+
+            <form method="post" action="{% url 'reservations:cancellations' %}" aria-label="Confirm reservation cancellation">
+                {% csrf_token %}
+                {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
+                {% if selected_reason %}<input type="hidden" name="reason" value="{{ selected_reason }}">{% endif %}
+                {% if selected_date %}<input type="hidden" name="date" value="{{ selected_date }}">{% endif %}
+                {% if selected_date_scope %}<input type="hidden" name="date_scope" value="{{ selected_date_scope }}">{% endif %}
+
+                <div class="cancel-form-grid">
+                    <div class="form-group">
+                        <label class="form-label" for="{{ cancel_form.reference_code.id_for_label }}">Reference Code</label>
+                        {{ cancel_form.reference_code }}
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="{{ cancel_form.cancellation_reason.id_for_label }}">Cancellation Reason</label>
+                        {{ cancel_form.cancellation_reason }}
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="{{ cancel_form.cancellation_notes.id_for_label }}">Notes (Optional)</label>
+                    {{ cancel_form.cancellation_notes }}
+                </div>
+                <button
+                    type="submit"
+                    class="btn-danger fs-btn"
+                    {% if not is_approved_staff %}disabled{% endif %}
+                >
+                    Confirm Final Cancellation
+                </button>
+            </form>
+        {% endif %}
+    </section>
+
+    <search>
+        <form method="get" action="{% url 'reservations:cancellations' %}" class="cancel-filter-form" aria-label="Filter cancellation history">
+            <div class="cancel-filter-field">
+                <label for="cancel-filter-q">Search Ref / Guest / Table / Staff</label>
+                <input
+                    id="cancel-filter-q"
+                    type="search"
+                    name="q"
+                    value="{{ search_query }}"
+                    class="form-input"
+                    placeholder="e.g. FS-, Marco, VIP-01"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                >
+            </div>
+            <div class="cancel-filter-field">
+                <label for="cancel-filter-reason">Reason</label>
+                <select id="cancel-filter-reason" name="reason" class="form-input">
+                    <option value="">All Reasons</option>
+                    {% for reason_key, reason_label in reason_choices %}
+                        <option value="{{ reason_key }}" {% if selected_reason == reason_key %}selected{% endif %}>{{ reason_label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="cancel-filter-field">
+                <label for="cancel-filter-date-scope">Booking Schedule Window</label>
+                <select id="cancel-filter-date-scope" name="date_scope" class="form-input">
+                    <option value="">All Dates</option>
+                    <option value="today" {% if selected_date_scope == "today" %}selected{% endif %}>Tonight ({{ today|date:"M j" }})</option>
+                    <option value="tomorrow" {% if selected_date_scope == "tomorrow" %}selected{% endif %}>Tomorrow ({{ tomorrow|date:"M j" }})</option>
+                    <option value="upcoming" {% if selected_date_scope == "upcoming" %}selected{% endif %}>Today &amp; Upcoming</option>
+                    <option value="past" {% if selected_date_scope == "past" %}selected{% endif %}>Past Bookings</option>
+                </select>
+            </div>
+            <div class="cancel-filter-field">
+                <label for="cancel-filter-date">Specific Booking Date</label>
+                <input
+                    id="cancel-filter-date"
+                    type="date"
+                    name="date"
+                    value="{{ selected_date }}"
+                    class="form-input"
+                >
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+                <button type="submit" class="btn-primary fs-btn" style="width: auto; margin-top: 0;">Apply Filters</button>
+                {% if search_query or selected_reason or selected_date or selected_date_scope %}
+                    <a href="{% url 'reservations:cancellations' %}" class="btn-secondary fs-btn">Clear</a>
+                {% endif %}
+            </div>
+        </form>
+    </search>
+
+    <div tabindex="0" role="region" aria-labelledby="cancellations-table-caption" class="table-wrapper">
+        <table class="data-table" style="--label-2: 'Guest'; --label-3: 'Table'; --label-4: 'Scheduled For'; --label-5: 'Reason'; --label-6: 'Cancelled By'; --label-7: 'Cancelled At';">
+            <caption id="cancellations-table-caption">Cancellation History ({{ cancellations|length }})</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Reference</th>
+                    <th scope="col">Guest</th>
+                    <th scope="col">Table</th>
+                    <th scope="col">Scheduled For</th>
+                    <th scope="col">Reason &amp; Notes</th>
+                    <th scope="col">Cancelled By</th>
+                    <th scope="col">Cancelled At</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for res in cancellations %}
+                <tr>
+                    <th scope="row">
+                        <code>{{ res.reference_code }}</code>
+                        <div style="margin-top: 0.2rem;">
+                            <span class="badge-cancelled-final">Final</span>
+                        </div>
+                    </th>
+                    <td>
+                        <strong>{{ res.guest_name }}</strong>
+                        <div style="font-size: 0.78rem; color: var(--text-secondary);">{{ res.guest_contact }} &bull; {{ res.party_size }} pax</div>
+                    </td>
+                    <td>
+                        <strong>{{ res.table.code }}</strong>
+                        <div style="font-size: 0.78rem; color: var(--text-secondary);">{{ res.table.zone.name }}</div>
+                    </td>
+                    <td>{{ res.reserved_for|date:"Y-m-d H:i" }}</td>
+                    <td>
+                        {% if res.cancellation_reason %}
+                            <span class="badge-reason">{{ res.get_cancellation_reason_display }}</span>
+                        {% else %}
+                            <span style="color: var(--text-muted);">&mdash;</span>
+                        {% endif %}
+                        {% if res.cancellation_notes %}
+                            <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 0.25rem;">{{ res.cancellation_notes }}</div>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if res.cancelled_by %}
+                            <strong>{{ res.cancelled_by.username }}</strong>
+                        {% else %}
+                            <span style="color: var(--text-muted);">&mdash;</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if res.cancelled_at %}
+                            {{ res.cancelled_at|date:"Y-m-d H:i" }}
+                        {% else %}
+                            {{ res.updated_at|date:"Y-m-d H:i" }}
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <th scope="row" colspan="7">No cancelled reservations match the current filters.</th>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="nav-switch-box">
+        <a href="{% url 'home:home' %}" class="nav-link">&larr; Back to Home</a>
+    </div>
+</div>
+{% endblock %}
