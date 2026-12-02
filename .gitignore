@@ -11,8 +11,9 @@ env/
 *.sqlite3
 *.db
 
-# Uploaded media
+# Uploaded media & collected static
 media/
+staticfiles/
 
 # Python bytecode & cache
 __pycache__/

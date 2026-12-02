@@ -218,9 +218,17 @@
                     {% endfor %}
                 </select>
             </div>
+            <div class="hub-filter-field">
+                <label for="hub-filter-booking">Reservation History</label>
+                <select id="hub-filter-booking" name="booking" class="form-input">
+                    <option value="">All Tables</option>
+                    <option value="with_reservations" {% if selected_booking == 'with_reservations' %}selected{% endif %}>With Reservations</option>
+                    <option value="never_reserved" {% if selected_booking == 'never_reserved' %}selected{% endif %}>Never Reserved</option>
+                </select>
+            </div>
             <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
                 <button type="submit" class="btn-primary fs-btn" style="width: auto; margin-top: 0;">Apply Filters</button>
-                {% if selected_zone or selected_status or search_query %}
+                {% if selected_zone or selected_status or selected_booking or search_query %}
                     <a href="{% url 'venue:admin_hub' %}" class="btn-secondary fs-btn">Clear</a>
                 {% endif %}
             </div>
@@ -259,6 +267,7 @@
                             <input type="hidden" name="table_id" value="{{ table.id }}">
                             {% if selected_zone %}<input type="hidden" name="zone" value="{{ selected_zone }}">{% endif %}
                             {% if selected_status %}<input type="hidden" name="status_filter" value="{{ selected_status }}">{% endif %}
+                            {% if selected_booking %}<input type="hidden" name="booking" value="{{ selected_booking }}">{% endif %}
                             {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
                             <div class="status-toggle-group">
                                 {% for status_key, status_label in status_choices %}

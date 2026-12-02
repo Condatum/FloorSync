@@ -4,8 +4,9 @@ from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
-from apps.reservations.models import TableStatusLog
+from apps.reservations.models import Reservation, TableStatusLog
 from apps.staff.models import ContactChannel, DutyShift, StaffAccount
 
 from .models import FloorPlan, Perk, Table, Venue, Zone
@@ -287,3 +288,36 @@ class VenueFloorMapTests(TestCase):
         page = self.client.get(reverse("venue:spatial_manage"))
         self.assertContains(page, 'id="spatial-preview-canvas"')
         self.assertContains(page, "Sky Lounge")
+
+    def test_admin_hub_booking_subquery_filter(self):
+        floor_plan = seed_nocturnal_cebu()
+        vip_table = Table.objects.get(zone__floor_plan=floor_plan, code="VIP-01")
+        reg_table = Table.objects.get(zone__floor_plan=floor_plan, code="REG-01")
+
+        Reservation.objects.create(
+            table=vip_table,
+            reference_code="FS-SUB001",
+            guest_name="Maria Santos",
+            guest_contact="09171234567",
+            party_size=6,
+            reserved_for=timezone.now(),
+            deposit_amount=Decimal("5000.00"),
+            status="CONFIRMED",
+            created_by=self.approved_staff,
+        )
+
+        self.client.login(username="floor_host", password="StrongPassword123!")
+
+        with_res = self.client.get(
+            reverse("venue:admin_hub"), {"booking": "with_reservations"}
+        )
+        self.assertEqual(with_res.status_code, 200)
+        self.assertEqual([t.code for t in with_res.context["tables"]], ["VIP-01"])
+
+        never_res = self.client.get(
+            reverse("venue:admin_hub"), {"booking": "never_reserved"}
+        )
+        self.assertEqual(never_res.status_code, 200)
+        never_codes = [t.code for t in never_res.context["tables"]]
+        self.assertNotIn("VIP-01", never_codes)
+        self.assertIn(reg_table.code, never_codes)

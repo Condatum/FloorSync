@@ -2,12 +2,12 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import ProtectedError, Q
+from django.db.models import ProtectedError, Q, Subquery
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
-from apps.reservations.models import TableStatusLog
+from apps.reservations.models import Reservation, TableStatusLog
 from apps.staff.utils import (
     build_concierge_deeplink,
     get_active_concierge,
@@ -180,11 +180,12 @@ def admin_hub_view(request):
 
     selected_zone = request.GET.get("zone", "").strip()
     selected_status = request.GET.get("status", "").strip()
+    selected_booking = request.GET.get("booking", "").strip()
     search_query = request.GET.get("q", "").strip()
 
     if request.method == "POST":
         next_params = {}
-        for key in ("zone", "status_filter", "q"):
+        for key in ("zone", "status_filter", "booking", "q"):
             val = request.POST.get(key, "").strip()
             if val:
                 next_params["status" if key == "status_filter" else key] = val
@@ -251,6 +252,12 @@ def admin_hub_view(request):
         filtered_qs = filtered_qs.filter(zone_id=int(selected_zone))
     if selected_status in dict(Table.STATUSES):
         filtered_qs = filtered_qs.filter(status=selected_status)
+    if selected_booking in ("with_reservations", "never_reserved"):
+        reserved_table_ids = Reservation.objects.values("table_id")
+        if selected_booking == "with_reservations":
+            filtered_qs = filtered_qs.filter(id__in=Subquery(reserved_table_ids))
+        else:
+            filtered_qs = filtered_qs.exclude(id__in=Subquery(reserved_table_ids))
     if search_query:
         filtered_qs = filtered_qs.filter(
             Q(code__icontains=search_query) | Q(label__icontains=search_query)
@@ -276,6 +283,7 @@ def admin_hub_view(request):
             "status_counts": status_counts,
             "selected_zone": selected_zone,
             "selected_status": selected_status,
+            "selected_booking": selected_booking,
             "search_query": search_query,
             "recent_logs": recent_logs,
             "is_approved_staff": approved,
