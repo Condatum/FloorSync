@@ -165,6 +165,19 @@
         </div>
     {% endif %}
 
+    {% if not is_today %}
+        <div class="alert-box alert-info" role="status" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;">
+            <div>
+                <strong>Schedule Preview ({{ selected_date|date:"Y-m-d" }}):</strong>
+                Showing reserved availability for this date. Live single-tap table toggles are only active for <strong>Today ({{ today|date:"Y-m-d" }})</strong>.
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+                <a href="{% url 'venue:admin_hub' %}" class="btn-primary fs-btn" style="width: auto; margin-top: 0;">Back to Today (Live)</a>
+                <a href="{% url 'reservations:list' %}?date={{ selected_date|date:'Y-m-d' }}" class="btn-secondary fs-btn">Manage Date Bookings</a>
+            </div>
+        </div>
+    {% endif %}
+
     <div class="hub-summary-grid" aria-label="Floor status totals">
         <div class="hub-stat-card">
             <div class="hub-stat-label">Available</div>
@@ -186,6 +199,16 @@
 
     <search>
         <form method="get" action="{% url 'venue:admin_hub' %}" class="hub-filter-form" aria-label="Filter floor tables">
+            <div class="hub-filter-field">
+                <label for="hub-filter-date">Service Date</label>
+                <input
+                    id="hub-filter-date"
+                    type="date"
+                    name="date"
+                    value="{{ selected_date|date:'Y-m-d' }}"
+                    class="form-input"
+                >
+            </div>
             <div class="hub-filter-field">
                 <label for="hub-filter-q">Search Table</label>
                 <input
@@ -228,7 +251,7 @@
             </div>
             <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
                 <button type="submit" class="btn-primary fs-btn" style="width: auto; margin-top: 0;">Apply Filters</button>
-                {% if selected_zone or selected_status or selected_booking or search_query %}
+                {% if selected_zone or selected_status or selected_booking or search_query or not is_today %}
                     <a href="{% url 'venue:admin_hub' %}" class="btn-secondary fs-btn">Clear</a>
                 {% endif %}
             </div>
@@ -260,11 +283,27 @@
                     <td>{{ table.zone.name }}</td>
                     <td>{{ table.capacity }} pax</td>
                     <td>₱{{ table.min_spend|floatformat:2 }}</td>
-                    <td><strong>{{ table.get_status_display }}</strong></td>
                     <td>
+                        <strong>{{ table.effective_status_display }}</strong>
+                        {% if table.selected_reservation %}
+                            <div style="font-size: 0.76rem; color: var(--accent-cyan); margin-top: 0.2rem;">
+                                <code>{{ table.selected_reservation.reference_code }}</code> &bull;
+                                {{ table.selected_reservation.guest_name }}
+                                ({{ table.selected_reservation.reserved_for|date:"H:i" }})
+                            </div>
+                        {% endif %}
+                        {% if is_today and table.upcoming_count %}
+                            <div style="font-size: 0.74rem; color: var(--text-secondary); margin-top: 0.15rem;">
+                                +{{ table.upcoming_count }} upcoming booking{{ table.upcoming_count|pluralize }}
+                            </div>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if is_today %}
                         <form method="post" action="{% url 'venue:admin_hub' %}" class="status-toggle-form">
                             {% csrf_token %}
                             <input type="hidden" name="table_id" value="{{ table.id }}">
+                            <input type="hidden" name="date" value="{{ selected_date|date:'Y-m-d' }}">
                             {% if selected_zone %}<input type="hidden" name="zone" value="{{ selected_zone }}">{% endif %}
                             {% if selected_status %}<input type="hidden" name="status_filter" value="{{ selected_status }}">{% endif %}
                             {% if selected_booking %}<input type="hidden" name="booking" value="{{ selected_booking }}">{% endif %}
@@ -275,9 +314,9 @@
                                         type="submit"
                                         name="status"
                                         value="{{ status_key }}"
-                                        class="status-btn {% if table.status == status_key %}is-active{% endif %}"
+                                        class="status-btn {% if table.effective_status == status_key %}is-active{% endif %}"
                                         {% if not is_approved_staff %}disabled{% endif %}
-                                        aria-pressed="{% if table.status == status_key %}true{% else %}false{% endif %}"
+                                        aria-pressed="{% if table.effective_status == status_key %}true{% else %}false{% endif %}"
                                     >
                                         {{ status_label }}
                                     </button>
@@ -294,6 +333,17 @@
                                 {% if not is_approved_staff %}disabled{% endif %}
                             >
                         </form>
+                        {% else %}
+                            <div style="font-size: 0.82rem; color: var(--text-secondary);">
+                                {% if table.selected_reservation %}
+                                    Booked ({{ table.selected_reservation.get_status_display }}) &mdash;
+                                    <a href="{% url 'reservations:list' %}?date={{ selected_date|date:'Y-m-d' }}&q={{ table.selected_reservation.reference_code }}" class="nav-link">View in Reservations</a>
+                                {% else %}
+                                    Open on {{ selected_date|date:"Y-m-d" }} &mdash;
+                                    <a href="{% url 'reservations:list' %}?date={{ selected_date|date:'Y-m-d' }}" class="nav-link">Log Booking</a>
+                                {% endif %}
+                            </div>
+                        {% endif %}
                     </td>
                 </tr>
                 {% empty %}

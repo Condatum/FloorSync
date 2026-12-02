@@ -1,8 +1,10 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.staff.models import StaffAccount
 from apps.venue.models import Table
@@ -70,6 +72,7 @@ class ReservationsAndAuditTests(TestCase):
 
     def test_approved_staff_creates_verified_reservation_syncs_table_and_writes_log(self):
         self.client.login(username="floor_host", password="StrongPassword123!")
+        today_str = timezone.localdate().isoformat()
 
         post_resp = self.client.post(
             reverse("reservations:list"),
@@ -79,7 +82,7 @@ class ReservationsAndAuditTests(TestCase):
                 "guest_name": "Marco Reyes",
                 "guest_contact": "+639171234567",
                 "party_size": 6,
-                "reserved_for": "2026-11-20T22:30",
+                "reserved_for": f"{today_str}T22:30",
                 "deposit_amount": "10000.00",
                 "payment_verified": "on",
                 "status": "CONFIRMED",
@@ -126,6 +129,7 @@ class ReservationsAndAuditTests(TestCase):
 
     def test_audit_log_view_renders_table_status_logs(self):
         self.client.login(username="floor_host", password="StrongPassword123!")
+        today_str = timezone.localdate().isoformat()
         self.client.post(
             reverse("reservations:list"),
             {
@@ -134,7 +138,7 @@ class ReservationsAndAuditTests(TestCase):
                 "guest_name": "Elena Cruz",
                 "guest_contact": "@elenacruz",
                 "party_size": 4,
-                "reserved_for": "2026-11-21T23:00",
+                "reserved_for": f"{today_str}T23:00",
                 "deposit_amount": "8000.00",
                 "payment_verified": "on",
                 "status": "HELD",
@@ -238,3 +242,92 @@ class ReservationsAndAuditTests(TestCase):
         self.assertIn("VIP-01", body)
         self.assertIn("VIP deck setup", body)
         self.assertNotIn("Reopened for guests", body)
+
+    def test_advance_booking_does_not_overwrite_tonights_live_table_and_blocks_same_night_conflict(self):
+        self.client.login(username="floor_host", password="StrongPassword123!")
+        today = timezone.localdate()
+        future_date = today + timedelta(days=2)
+
+        # Book VIP-01 for 2 days in advance -> live table must stay AVAILABLE
+        resp_future = self.client.post(
+            reverse("reservations:list"),
+            {
+                "action": "create",
+                "table": self.table.id,
+                "guest_name": "Future VIP",
+                "guest_contact": "+639179990001",
+                "party_size": 6,
+                "reserved_for": f"{future_date.isoformat()}T22:00",
+                "deposit_amount": "10000.00",
+                "payment_verified": "on",
+                "status": "CONFIRMED",
+                "remarks": "Saturday celebration",
+            },
+        )
+        self.assertEqual(resp_future.status_code, 302)
+        self.table.refresh_from_db()
+        self.assertEqual(self.table.status, "AVAILABLE")
+        self.assertEqual(TableStatusLog.objects.count(), 0)
+
+        # Attempting a second active booking for VIP-01 on the SAME future night is rejected
+        resp_conflict = self.client.post(
+            reverse("reservations:list"),
+            {
+                "action": "create",
+                "table": self.table.id,
+                "guest_name": "Double Booked Guest",
+                "guest_contact": "+639179990002",
+                "party_size": 4,
+                "reserved_for": f"{future_date.isoformat()}T23:00",
+                "deposit_amount": "5000.00",
+                "status": "HELD",
+                "remarks": "",
+            },
+        )
+        self.assertEqual(resp_conflict.status_code, 200)
+        self.assertContains(resp_conflict, "already has an active reservation")
+        self.assertEqual(Reservation.objects.count(), 1)
+
+        # Booking the SAME table for TONIGHT is allowed and syncs Table.status -> OCCUPIED
+        resp_today = self.client.post(
+            reverse("reservations:list"),
+            {
+                "action": "create",
+                "table": self.table.id,
+                "guest_name": "Tonight VIP",
+                "guest_contact": "+639179990003",
+                "party_size": 5,
+                "reserved_for": f"{today.isoformat()}T21:00",
+                "deposit_amount": "8000.00",
+                "payment_verified": "on",
+                "status": "SEATED",
+                "remarks": "",
+            },
+        )
+        self.assertEqual(resp_today.status_code, 302)
+        self.assertEqual(Reservation.objects.count(), 2)
+        self.table.refresh_from_db()
+        self.assertEqual(self.table.status, "OCCUPIED")
+
+        # Cancelling the future booking must NOT clobber tonight's OCCUPIED table
+        future_res = Reservation.objects.get(guest_name="Future VIP")
+        self.client.post(
+            reverse("reservations:list"),
+            {
+                "action": "update",
+                "reservation_id": future_res.id,
+                "status": "CANCELLED",
+            },
+            follow=True,
+        )
+        self.table.refresh_from_db()
+        self.assertEqual(self.table.status, "OCCUPIED")
+
+        # Date filter returns only bookings for the requested date
+        date_filtered = self.client.get(
+            reverse("reservations:list"), {"date": future_date.isoformat()}
+        )
+        self.assertEqual(date_filtered.status_code, 200)
+        self.assertEqual(len(date_filtered.context["reservations"]), 1)
+        self.assertContains(date_filtered, "Future VIP")
+        self.assertNotContains(date_filtered, "Tonight VIP")

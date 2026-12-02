@@ -69,7 +69,8 @@
         color: var(--text-secondary);
     }
 
-    .filter-field select.form-input {
+    .filter-field select.form-input,
+    .filter-field input.form-input {
         min-height: 44px;
         padding: 0.45rem 0.7rem;
         font-size: 0.875rem;
@@ -416,7 +417,12 @@
 {% endblock %}
 
 {% block content %}
-<div data-floor-map-root data-status-api="{% url 'venue:status_api' %}">
+<div
+    data-floor-map-root
+    data-status-api="{% url 'venue:status_api' %}"
+    data-today="{{ today|date:'Y-m-d' }}"
+    data-selected-date="{{ selected_date|date:'Y-m-d' }}"
+>
     <div class="floor-header-bar">
         <div>
             <h1 class="page-title">{{ venue.name }} &mdash; {{ floor_plan.name }}</h1>
@@ -454,6 +460,16 @@
     </div>
 
     <div class="floor-filter-bar" role="search" aria-label="Filter floor tables">
+        <div class="filter-field">
+            <label for="filter-date">Date</label>
+            <input
+                id="filter-date"
+                type="date"
+                class="form-input"
+                min="{{ today|date:'Y-m-d' }}"
+                value="{{ selected_date|date:'Y-m-d' }}"
+            >
+        </div>
         <div class="filter-field">
             <label for="filter-zone">Zone</label>
             <select id="filter-zone" class="form-input">
@@ -495,7 +511,9 @@
             Showing all {{ status_counts.total }} visible tables.
         </div>
         <div style="display: inline-flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-            <span class="sync-pill" id="live-sync-badge">Live Auto-Sync (15s)</span>
+            <span class="sync-pill" id="live-sync-badge">
+                {% if is_today %}Live Auto-Sync (15s){% else %}Schedule Preview &mdash; {{ selected_date|date:"Y-m-d" }}{% endif %}
+            </span>
             <span id="last-synced-label">Synced just now</span>
         </div>
     </div>
@@ -522,7 +540,7 @@
                 {% with table=item.obj %}
                 <button
                     type="button"
-                    class="table-node shape-{{ table.shape }} status-{{ table.status }}"
+                    class="table-node shape-{{ table.shape }} status-{{ item.effective_status }}"
                     style="left: calc({{ table.pos_x }} / {{ floor_plan.canvas_width }} * 100%); top: calc({{ table.pos_y }} / {{ floor_plan.canvas_height }} * 100%); width: calc({{ table.width }} / {{ floor_plan.canvas_width }} * 100%); height: calc({{ table.height }} / {{ floor_plan.canvas_height }} * 100%); --table-rot: {{ table.rotation }}deg;"
                     data-table-trigger
                     data-table-id="{{ table.id }}"
@@ -533,14 +551,14 @@
                     data-capacity-num="{{ table.capacity }}"
                     data-capacity="{{ table.capacity }} pax"
                     data-min-spend="₱{{ table.min_spend|floatformat:2 }}"
-                    data-status-code="{{ table.status }}"
-                    data-status="{{ table.get_status_display }}"
+                    data-status-code="{{ item.effective_status }}"
+                    data-status="{{ item.effective_status_display }}"
                     data-perks="{{ item.perks_text }}"
                     data-notes="{{ table.notes }}"
-                    aria-label="Table {{ table.code }}, {{ table.zone.name }}, {{ table.capacity }} guests, {{ table.get_status_display }}"
+                    aria-label="Table {{ table.code }}, {{ table.zone.name }}, {{ table.capacity }} guests, {{ item.effective_status_display }}"
                 >
                     <span class="table-code">{{ table.code }}</span>
-                    <span class="table-meta-mini">{{ table.capacity }}p &bull; {{ table.get_status_display }}</span>
+                    <span class="table-meta-mini">{{ table.capacity }}p &bull; {{ item.effective_status_display }}</span>
                 </button>
                 {% endwith %}
             {% endfor %}

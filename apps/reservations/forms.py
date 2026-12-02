@@ -3,6 +3,11 @@ from django import forms
 from apps.venue.models import Table
 
 from .models import Reservation
+from .utils import (
+    ACTIVE_RESERVATION_STATUSES,
+    find_conflicting_reservation,
+    get_reservation_date,
+)
 
 
 class ReservationForm(forms.ModelForm):
@@ -96,3 +101,25 @@ class ReservationForm(forms.ModelForm):
         self.fields["table"].queryset = Table.objects.select_related("zone").order_by(
             "zone__sort_order", "code"
         )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        table = cleaned_data.get("table")
+        reserved_for = cleaned_data.get("reserved_for")
+        status = cleaned_data.get("status")
+
+        if table and reserved_for and status in ACTIVE_RESERVATION_STATUSES:
+            conflict = find_conflicting_reservation(
+                table,
+                reserved_for,
+                exclude_id=self.instance.pk if self.instance else None,
+            )
+            if conflict:
+                res_date = get_reservation_date(reserved_for)
+                raise forms.ValidationError(
+                    f"Table {table.code} already has an active reservation on {res_date.isoformat()} "
+                    f"({conflict.reference_code} — {conflict.guest_name}, {conflict.get_status_display()}). "
+                    "Only 1 active booking per table per night is allowed."
+                )
+
+        return cleaned_data

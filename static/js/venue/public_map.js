@@ -18,13 +18,18 @@
     const phoneDisplayEl = document.getElementById("dialog-phone-display");
     const copyPhoneStatusEl = document.getElementById("dialog-copy-phone-status");
 
+    const dateInput = document.getElementById("filter-date");
     const zoneSelect = document.getElementById("filter-zone");
     const statusSelect = document.getElementById("filter-status");
     const capacitySelect = document.getElementById("filter-capacity");
     const resetBtn = document.getElementById("btn-reset-filters");
     const refreshBtn = document.getElementById("btn-refresh-floor");
     const matchSummary = document.getElementById("filter-match-summary");
+    const liveSyncBadge = document.getElementById("live-sync-badge");
     const lastSyncedLabel = document.getElementById("last-synced-label");
+
+    const todayStr = (root && root.dataset.today) || "";
+    let selectedDateStr = (dateInput && dateInput.value) || (root && root.dataset.selectedDate) || todayStr;
 
     const tableButtons = Array.from(document.querySelectorAll("[data-table-trigger]"));
     let activeDialogTableId = null;
@@ -81,8 +86,11 @@
         const code = btn.dataset.code || "";
         const label = btn.dataset.label || code;
         const isAvailable = btn.dataset.statusCode === "AVAILABLE";
+        const isToday = !selectedDateStr || !todayStr || selectedDateStr === todayStr;
         titleEl.textContent = label !== code ? `${code} — ${label}` : `Table ${code}`;
-        subtitleEl.textContent = "Real-time floor table details & live status";
+        subtitleEl.textContent = isToday
+            ? "Real-time floor table details & live status"
+            : `Scheduled availability for ${selectedDateStr}`;
         zoneEl.textContent = btn.dataset.zone || "—";
         statusEl.textContent = btn.dataset.status || "—";
         capacityEl.textContent = btn.dataset.capacity || "—";
@@ -143,25 +151,65 @@
         if (ctrl) ctrl.addEventListener("change", applyFilters);
     });
 
+    if (dateInput) {
+        dateInput.addEventListener("change", () => {
+            selectedDateStr = dateInput.value || todayStr;
+            if (!dateInput.value && todayStr) {
+                dateInput.value = todayStr;
+            }
+            const url = new URL(window.location.href);
+            if (selectedDateStr && selectedDateStr !== todayStr) {
+                url.searchParams.set("date", selectedDateStr);
+            } else {
+                url.searchParams.delete("date");
+            }
+            window.history.replaceState({}, "", url.toString());
+            syncFloorStatus();
+        });
+    }
+
     if (resetBtn) {
         resetBtn.addEventListener("click", () => {
+            const dateChanged = Boolean(dateInput && todayStr && dateInput.value !== todayStr);
+            if (dateInput && todayStr) {
+                dateInput.value = todayStr;
+                selectedDateStr = todayStr;
+                const url = new URL(window.location.href);
+                url.searchParams.delete("date");
+                window.history.replaceState({}, "", url.toString());
+            }
             if (zoneSelect) zoneSelect.value = "ALL";
             if (statusSelect) statusSelect.value = "ALL";
             if (capacitySelect) capacitySelect.value = "0";
             applyFilters();
+            if (dateChanged) {
+                syncFloorStatus();
+            }
         });
     }
 
     const STATUS_CLASSES = ["status-AVAILABLE", "status-RESERVED", "status-OCCUPIED", "status-BLOCKED"];
 
     async function syncFloorStatus() {
-        const apiUrl = root && root.dataset.statusApi;
-        if (!apiUrl) return;
+        const baseApiUrl = root && root.dataset.statusApi;
+        if (!baseApiUrl) return;
+        const apiUrl =
+            selectedDateStr && selectedDateStr !== todayStr
+                ? `${baseApiUrl}?date=${encodeURIComponent(selectedDateStr)}`
+                : baseApiUrl;
 
         try {
             const resp = await fetch(apiUrl, { headers: { Accept: "application/json" } });
             if (!resp.ok) return;
             const data = await resp.json();
+
+            if (liveSyncBadge) {
+                if (data.is_today) {
+                    liveSyncBadge.textContent = "Live Auto-Sync (15s)";
+                } else {
+                    liveSyncBadge.textContent = `Schedule Preview — ${data.date}`;
+                }
+            }
 
             const countMap = {
                 "count-available": data.counts?.available,

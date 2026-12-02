@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import User
@@ -332,3 +333,91 @@ class VenueFloorMapTests(TestCase):
         never_codes = [t.code for t in never_res.context["tables"]]
         self.assertNotIn("VIP-01", never_codes)
         self.assertIn(reg_table.code, never_codes)
+
+    def test_public_map_and_admin_hub_date_picker_for_advance_bookings(self):
+        floor_plan = seed_nocturnal_cebu()
+        vip_table = Table.objects.get(zone__floor_plan=floor_plan, code="VIP-01")
+        future_dt = timezone.now() + timedelta(days=2)
+        future_date_str = timezone.localtime(future_dt).date().isoformat()
+
+        Reservation.objects.create(
+            table=vip_table,
+            reference_code="FS-ADV002",
+            guest_name="Advance Guest",
+            guest_contact="09171234567",
+            party_size=6,
+            reserved_for=future_dt,
+            deposit_amount=Decimal("10000.00"),
+            status="CONFIRMED",
+            created_by=self.approved_staff,
+        )
+
+        # Public API for today still shows VIP-01 as AVAILABLE
+        today_api = self.client.get(reverse("venue:status_api")).json()
+        self.assertTrue(today_api["is_today"])
+        vip_today = next(t for t in today_api["tables"] if t["code"] == "VIP-01")
+        self.assertEqual(vip_today["status"], "AVAILABLE")
+
+        # Public API for +2 days shows VIP-01 as RESERVED without exposing guest PII
+        future_api_resp = self.client.get(
+            reverse("venue:status_api"), {"date": future_date_str}
+        )
+        self.assertEqual(future_api_resp.status_code, 200)
+        self.assertNotContains(future_api_resp, "Advance Guest")
+        future_api = future_api_resp.json()
+        self.assertFalse(future_api["is_today"])
+        self.assertEqual(future_api["date"], future_date_str)
+        vip_future = next(t for t in future_api["tables"] if t["code"] == "VIP-01")
+        self.assertEqual(vip_future["status"], "RESERVED")
+
+        # Public map renders the date picker
+        pub_resp = self.client.get(reverse("venue:public_map"), {"date": future_date_str})
+        self.assertEqual(pub_resp.status_code, 200)
+        self.assertContains(pub_resp, 'id="filter-date"')
+        self.assertContains(pub_resp, f"Schedule Preview")
+
+        # Admin Hub for +2 days shows the guest/ref and blocks live status POST mutations
+        self.client.login(username="floor_host", password="StrongPassword123!")
+        hub_future = self.client.get(reverse("venue:admin_hub"), {"date": future_date_str})
+        self.assertEqual(hub_future.status_code, 200)
+        self.assertContains(hub_future, "FS-ADV002")
+        self.assertContains(hub_future, "Advance Guest")
+
+        self.client.post(
+            reverse("venue:admin_hub"),
+            {"table_id": vip_table.id, "status": "OCCUPIED", "date": future_date_str},
+        )
+        vip_table.refresh_from_db()
+        self.assertEqual(vip_table.status, "AVAILABLE")
+
+    def test_todays_confirmed_booking_auto_syncs_available_table_on_live_floor(self):
+        floor_plan = seed_nocturnal_cebu()
+        vip_table = Table.objects.get(zone__floor_plan=floor_plan, code="VIP-01")
+        self.assertEqual(vip_table.status, "AVAILABLE")
+
+        # Simulate a booking originally created earlier whose reserved_for date is now today
+        Reservation.objects.create(
+            table=vip_table,
+            reference_code="FS-DAYOF1",
+            guest_name="Day Of Guest",
+            guest_contact="09170000001",
+            party_size=4,
+            reserved_for=timezone.now(),
+            deposit_amount=Decimal("5000.00"),
+            status="CONFIRMED",
+            created_by=self.approved_staff,
+        )
+
+        # Loading the live status API promotes VIP-01 -> RESERVED and logs a SYSTEM audit entry
+        resp = self.client.get(reverse("venue:status_api"))
+        self.assertEqual(resp.status_code, 200)
+        vip_payload = next(t for t in resp.json()["tables"] if t["code"] == "VIP-01")
+        self.assertEqual(vip_payload["status"], "RESERVED")
+
+        vip_table.refresh_from_db()
+        self.assertEqual(vip_table.status, "RESERVED")
+        self.assertTrue(
+            TableStatusLog.objects.filter(
+                table=vip_table, new_status="RESERVED", source="SYSTEM"
+            ).exists()
+        )

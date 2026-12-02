@@ -2,12 +2,20 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import ProtectedError, Q, Subquery
+from django.db.models import Count, ProtectedError, Q, Subquery
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 
 from apps.reservations.models import Reservation, TableStatusLog
+from apps.reservations.utils import (
+    ACTIVE_RESERVATION_STATUSES,
+    get_active_reservations_for_date,
+    get_day_bounds,
+    get_today_date,
+    parse_service_date,
+    sync_todays_reservations_to_floor,
+)
 from apps.staff.utils import (
     is_approved_staff,
     is_super_admin,
@@ -30,7 +38,30 @@ def _get_published_floor_plan():
     return floor_plan
 
 
-def _build_floor_snapshot(floor_plan):
+TABLE_STATUS_LABELS = dict(Table.STATUSES)
+
+
+def _compute_table_status_for_date(table, is_today, active_reservation):
+    """Return effective table status code for the selected date."""
+    if is_today:
+        return table.status
+    if table.status == "BLOCKED":
+        return "BLOCKED"
+    if active_reservation:
+        return "OCCUPIED" if active_reservation.status == "SEATED" else "RESERVED"
+    return "AVAILABLE"
+
+
+def _build_floor_snapshot(floor_plan, target_date=None):
+    today = get_today_date()
+    selected_date = target_date or today
+    is_today = selected_date == today
+
+    if is_today:
+        sync_todays_reservations_to_floor(floor_plan)
+
+    active_by_table = get_active_reservations_for_date(floor_plan, selected_date)
+
     zones = list(floor_plan.zones.order_by("sort_order", "id"))
     tables = list(
         Table.objects.filter(zone__floor_plan=floor_plan, is_visible=True)
@@ -60,24 +91,33 @@ def _build_floor_snapshot(floor_plan):
 
     table_items = []
     for table in tables:
-        key = table.status.lower()
+        active_res = active_by_table.get(table.id)
+        effective_status = _compute_table_status_for_date(table, is_today, active_res)
+        effective_display = TABLE_STATUS_LABELS.get(effective_status, effective_status)
+
+        key = effective_status.lower()
         if key in status_counts:
             status_counts[key] += 1
         if table.zone_id in zone_map:
             zone_map[table.zone_id]["total_count"] += 1
-            if table.status == "AVAILABLE":
+            if effective_status == "AVAILABLE":
                 zone_map[table.zone_id]["available_count"] += 1
 
         perk_names = [perk.name for perk in table.perks.all()]
         table_items.append(
             {
                 "obj": table,
+                "effective_status": effective_status,
+                "effective_status_display": effective_display,
                 "perks_text": ", ".join(perk_names) if perk_names else "Standard Seating",
             }
         )
 
     zone_stats = [zone_map[z.id] for z in zones]
     return {
+        "today": today,
+        "selected_date": selected_date,
+        "is_today": is_today,
         "zones": zones,
         "zone_stats": zone_stats,
         "table_items": table_items,
@@ -86,9 +126,11 @@ def _build_floor_snapshot(floor_plan):
 
 
 def public_map_view(request):
-    """Public 2D coordinate floor map with real-time status & table details modal."""
+    """Public 2D coordinate floor map with live status (today) and schedule preview (future dates)."""
     floor_plan = _get_published_floor_plan()
-    snapshot = _build_floor_snapshot(floor_plan)
+    today = get_today_date()
+    selected_date = parse_service_date(request.GET.get("date"), default=today)
+    snapshot = _build_floor_snapshot(floor_plan, target_date=selected_date)
 
     return render(
         request,
@@ -96,6 +138,9 @@ def public_map_view(request):
         {
             "floor_plan": floor_plan,
             "venue": floor_plan.venue,
+            "today": snapshot["today"],
+            "selected_date": snapshot["selected_date"],
+            "is_today": snapshot["is_today"],
             "zones": snapshot["zones"],
             "zone_stats": snapshot["zone_stats"],
             "table_items": snapshot["table_items"],
@@ -107,9 +152,11 @@ def public_map_view(request):
 
 
 def floor_status_api_view(request):
-    """Lightweight JSON endpoint powering live table status polling on /floor/."""
+    """Lightweight JSON endpoint powering live table status polling and date previews on /floor/."""
     floor_plan = _get_published_floor_plan()
-    snapshot = _build_floor_snapshot(floor_plan)
+    today = get_today_date()
+    selected_date = parse_service_date(request.GET.get("date"), default=today)
+    snapshot = _build_floor_snapshot(floor_plan, target_date=selected_date)
 
     payload = {
         "venue": {
@@ -123,6 +170,9 @@ def floor_status_api_view(request):
             "canvas_width": floor_plan.canvas_width,
             "canvas_height": floor_plan.canvas_height,
         },
+        "date": snapshot["selected_date"].isoformat(),
+        "today": snapshot["today"].isoformat(),
+        "is_today": snapshot["is_today"],
         "synced_at": timezone.now().isoformat(),
         "counts": snapshot["status_counts"],
         "zones": snapshot["zone_stats"],
@@ -137,8 +187,8 @@ def floor_status_api_view(request):
                 "min_spend": f"{item['obj'].min_spend:.2f}",
                 "shape": item["obj"].shape,
                 "rotation": item["obj"].rotation,
-                "status": item["obj"].status,
-                "status_display": item["obj"].get_status_display(),
+                "status": item["effective_status"],
+                "status_display": item["effective_status_display"],
                 "perks_text": item["perks_text"],
                 "notes": item["obj"].notes,
             }
@@ -152,10 +202,15 @@ def floor_status_api_view(request):
 
 @login_required(login_url="login:login")
 def admin_hub_view(request):
-    """Approved-staff single-tap table status control hub with audit logging."""
+    """Approved-staff single-tap table status control hub with date-aware schedule preview."""
     floor_plan = _get_published_floor_plan()
     approved = is_approved_staff(request.user)
     super_admin = is_super_admin(request.user)
+
+    today = get_today_date()
+    raw_date = request.GET.get("date", "").strip()
+    selected_date = parse_service_date(raw_date, default=today)
+    is_today = selected_date == today
 
     selected_zone = request.GET.get("zone", "").strip()
     selected_status = request.GET.get("status", "").strip()
@@ -164,7 +219,7 @@ def admin_hub_view(request):
 
     if request.method == "POST":
         next_params = {}
-        for key in ("zone", "status_filter", "booking", "q"):
+        for key in ("zone", "status_filter", "booking", "q", "date"):
             val = request.POST.get(key, "").strip()
             if val:
                 next_params["status" if key == "status_filter" else key] = val
@@ -179,6 +234,15 @@ def admin_hub_view(request):
             messages.error(
                 request,
                 "Your staff account must be APPROVED by a Super Admin before updating table statuses.",
+            )
+            return _redirect_hub()
+
+        post_date = parse_service_date(request.POST.get("date"), default=today)
+        if post_date != today:
+            messages.error(
+                request,
+                f"Live table status toggles only apply to Today ({today.isoformat()}). "
+                f"Manage bookings for {post_date.isoformat()} in Reservations.",
             )
             return _redirect_hub()
 
@@ -212,25 +276,49 @@ def admin_hub_view(request):
         )
         return _redirect_hub()
 
+    if is_today:
+        sync_todays_reservations_to_floor(floor_plan)
+
+    active_by_table = get_active_reservations_for_date(floor_plan, selected_date)
+    _, tomorrow_start = get_day_bounds(today)
+    upcoming_counts = dict(
+        Reservation.objects.filter(
+            table__zone__floor_plan=floor_plan,
+            status__in=ACTIVE_RESERVATION_STATUSES,
+            reserved_for__gte=tomorrow_start,
+        )
+        .values("table_id")
+        .annotate(cnt=Count("id"))
+        .values_list("table_id", "cnt")
+    )
+
     all_tables_qs = (
         Table.objects.filter(zone__floor_plan=floor_plan)
         .select_related("zone", "status_updated_by")
         .order_by("zone__sort_order", "code")
     )
     all_tables = list(all_tables_qs)
+    for table in all_tables:
+        table.selected_reservation = active_by_table.get(table.id)
+        table.effective_status = _compute_table_status_for_date(
+            table, is_today, table.selected_reservation
+        )
+        table.effective_status_display = TABLE_STATUS_LABELS.get(
+            table.effective_status, table.effective_status
+        )
+        table.upcoming_count = upcoming_counts.get(table.id, 0)
+
     status_counts = {
         "total": len(all_tables),
-        "available": sum(1 for t in all_tables if t.status == "AVAILABLE"),
-        "reserved": sum(1 for t in all_tables if t.status == "RESERVED"),
-        "occupied": sum(1 for t in all_tables if t.status == "OCCUPIED"),
-        "blocked": sum(1 for t in all_tables if t.status == "BLOCKED"),
+        "available": sum(1 for t in all_tables if t.effective_status == "AVAILABLE"),
+        "reserved": sum(1 for t in all_tables if t.effective_status == "RESERVED"),
+        "occupied": sum(1 for t in all_tables if t.effective_status == "OCCUPIED"),
+        "blocked": sum(1 for t in all_tables if t.effective_status == "BLOCKED"),
     }
 
     filtered_qs = all_tables_qs
     if selected_zone.isdigit():
         filtered_qs = filtered_qs.filter(zone_id=int(selected_zone))
-    if selected_status in dict(Table.STATUSES):
-        filtered_qs = filtered_qs.filter(status=selected_status)
     if selected_booking in ("with_reservations", "never_reserved"):
         reserved_table_ids = Reservation.objects.values("table_id")
         if selected_booking == "with_reservations":
@@ -242,7 +330,11 @@ def admin_hub_view(request):
             Q(code__icontains=search_query) | Q(label__icontains=search_query)
         )
 
-    tables = list(filtered_qs)
+    matched_ids = set(filtered_qs.values_list("id", flat=True))
+    tables = [t for t in all_tables if t.id in matched_ids]
+    if selected_status in dict(Table.STATUSES):
+        tables = [t for t in tables if t.effective_status == selected_status]
+
     zones = floor_plan.zones.order_by("sort_order", "id")
     recent_logs = (
         TableStatusLog.objects.filter(table__zone__floor_plan=floor_plan)
@@ -256,6 +348,9 @@ def admin_hub_view(request):
         {
             "floor_plan": floor_plan,
             "venue": floor_plan.venue,
+            "today": today,
+            "selected_date": selected_date,
+            "is_today": is_today,
             "zones": zones,
             "tables": tables,
             "status_choices": Table.STATUSES,
