@@ -12,7 +12,11 @@
     const perksEl = document.getElementById("dialog-table-perks");
     const notesRowEl = document.getElementById("dialog-notes-row");
     const notesEl = document.getElementById("dialog-table-notes");
-    const connectLink = document.getElementById("dialog-connect-link");
+    const contactSectionEl = document.getElementById("dialog-contact-section");
+    const facebookLinkEl = document.getElementById("dialog-facebook-link");
+    const copyPhoneBtn = document.getElementById("dialog-copy-phone-btn");
+    const phoneDisplayEl = document.getElementById("dialog-phone-display");
+    const copyPhoneStatusEl = document.getElementById("dialog-copy-phone-status");
 
     const zoneSelect = document.getElementById("filter-zone");
     const statusSelect = document.getElementById("filter-status");
@@ -24,12 +28,61 @@
 
     const tableButtons = Array.from(document.querySelectorAll("[data-table-trigger]"));
     let activeDialogTableId = null;
+    let copyResetTimer = null;
+
+    function resetCopyFeedback() {
+        if (copyResetTimer) {
+            window.clearTimeout(copyResetTimer);
+            copyResetTimer = null;
+        }
+        if (copyPhoneStatusEl) {
+            copyPhoneStatusEl.textContent = "Copy";
+            copyPhoneStatusEl.classList.remove("is-copied");
+        }
+    }
+
+    async function copyTextToClipboard(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return;
+        }
+        const helper = document.createElement("textarea");
+        helper.value = text;
+        helper.setAttribute("readonly", "");
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand("copy");
+        document.body.removeChild(helper);
+    }
+
+    if (copyPhoneBtn) {
+        copyPhoneBtn.addEventListener("click", async () => {
+            const phone = (copyPhoneBtn.dataset.phone || "").trim();
+            if (!phone) return;
+            try {
+                await copyTextToClipboard(phone);
+                if (copyPhoneStatusEl) {
+                    copyPhoneStatusEl.textContent = "Copied!";
+                    copyPhoneStatusEl.classList.add("is-copied");
+                }
+                if (copyResetTimer) window.clearTimeout(copyResetTimer);
+                copyResetTimer = window.setTimeout(resetCopyFeedback, 2000);
+            } catch (_err) {
+                if (copyPhoneStatusEl) {
+                    copyPhoneStatusEl.textContent = "Copy failed";
+                }
+            }
+        });
+    }
 
     function populateDialog(btn) {
         const code = btn.dataset.code || "";
         const label = btn.dataset.label || code;
+        const isAvailable = btn.dataset.statusCode === "AVAILABLE";
         titleEl.textContent = label !== code ? `${code} — ${label}` : `Table ${code}`;
-        subtitleEl.textContent = "Real-time floor table metadata & direct concierge routing";
+        subtitleEl.textContent = "Real-time floor table details & live status";
         zoneEl.textContent = btn.dataset.zone || "—";
         statusEl.textContent = btn.dataset.status || "—";
         capacityEl.textContent = btn.dataset.capacity || "—";
@@ -40,7 +93,10 @@
             notesRowEl.hidden = !notes;
             notesEl.textContent = notes || "—";
         }
-        connectLink.href = btn.dataset.deeplink || "#";
+        if (contactSectionEl) {
+            contactSectionEl.hidden = !isAvailable;
+        }
+        resetCopyFeedback();
     }
 
     tableButtons.forEach((btn) => {
@@ -125,10 +181,15 @@
                 });
             }
 
-            if (data.concierge) {
-                const generalLink = document.getElementById("concierge-general-link");
-                if (generalLink && data.concierge.general_deeplink) {
-                    generalLink.href = data.concierge.general_deeplink;
+            if (data.venue) {
+                if (facebookLinkEl && data.venue.facebook_page_url) {
+                    facebookLinkEl.href = data.venue.facebook_page_url;
+                }
+                if (copyPhoneBtn && data.venue.hotline) {
+                    copyPhoneBtn.dataset.phone = data.venue.hotline;
+                    if (phoneDisplayEl) {
+                        phoneDisplayEl.textContent = data.venue.hotline;
+                    }
                 }
             }
 
@@ -145,7 +206,6 @@
                     btn.dataset.status = t.status_display;
                     btn.dataset.perks = t.perks_text;
                     btn.dataset.notes = t.notes || "";
-                    btn.dataset.deeplink = t.deeplink;
                     btn.dataset.capacityNum = String(t.capacity);
                     btn.dataset.capacity = `${t.capacity} pax`;
                     btn.dataset.minSpend = `₱${t.min_spend}`;

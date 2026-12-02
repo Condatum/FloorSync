@@ -9,8 +9,6 @@ from django.utils import timezone
 
 from apps.reservations.models import Reservation, TableStatusLog
 from apps.staff.utils import (
-    build_concierge_deeplink,
-    get_active_concierge,
     is_approved_staff,
     is_super_admin,
 )
@@ -40,8 +38,6 @@ def _build_floor_snapshot(floor_plan):
         .prefetch_related("perks")
         .order_by("zone__sort_order", "code")
     )
-    active_shift, active_channel = get_active_concierge(floor_plan.venue)
-    general_deeplink = build_concierge_deeplink(active_channel, venue=floor_plan.venue)
 
     status_counts = {
         "total": len(tables),
@@ -77,9 +73,6 @@ def _build_floor_snapshot(floor_plan):
             {
                 "obj": table,
                 "perks_text": ", ".join(perk_names) if perk_names else "Standard Seating",
-                "deeplink": build_concierge_deeplink(
-                    active_channel, venue=floor_plan.venue, table=table
-                ),
             }
         )
 
@@ -89,14 +82,11 @@ def _build_floor_snapshot(floor_plan):
         "zone_stats": zone_stats,
         "table_items": table_items,
         "status_counts": status_counts,
-        "active_shift": active_shift,
-        "active_channel": active_channel,
-        "general_deeplink": general_deeplink,
     }
 
 
 def public_map_view(request):
-    """Public 2D coordinate floor map with real-time status & One-Tap Connect modal."""
+    """Public 2D coordinate floor map with real-time status & table details modal."""
     floor_plan = _get_published_floor_plan()
     snapshot = _build_floor_snapshot(floor_plan)
 
@@ -110,9 +100,6 @@ def public_map_view(request):
             "zone_stats": snapshot["zone_stats"],
             "table_items": snapshot["table_items"],
             "status_counts": snapshot["status_counts"],
-            "active_shift": snapshot["active_shift"],
-            "active_channel": snapshot["active_channel"],
-            "general_deeplink": snapshot["general_deeplink"],
             "is_approved_staff": is_approved_staff(request.user),
             "is_super_admin": is_super_admin(request.user),
         },
@@ -123,13 +110,12 @@ def floor_status_api_view(request):
     """Lightweight JSON endpoint powering live table status polling on /floor/."""
     floor_plan = _get_published_floor_plan()
     snapshot = _build_floor_snapshot(floor_plan)
-    active_shift = snapshot["active_shift"]
-    active_channel = snapshot["active_channel"]
 
     payload = {
         "venue": {
             "name": floor_plan.venue.name,
             "hotline": floor_plan.venue.hotline,
+            "facebook_page_url": floor_plan.venue.facebook_page_url,
         },
         "floor_plan": {
             "id": floor_plan.id,
@@ -140,12 +126,6 @@ def floor_status_api_view(request):
         "synced_at": timezone.now().isoformat(),
         "counts": snapshot["status_counts"],
         "zones": snapshot["zone_stats"],
-        "concierge": {
-            "on_duty": bool(active_shift),
-            "staff_username": active_shift.staff.username if active_shift else None,
-            "channel_display": active_channel.get_channel_type_display() if active_channel else None,
-            "general_deeplink": snapshot["general_deeplink"],
-        },
         "tables": [
             {
                 "id": item["obj"].id,
@@ -161,7 +141,6 @@ def floor_status_api_view(request):
                 "status_display": item["obj"].get_status_display(),
                 "perks_text": item["perks_text"],
                 "notes": item["obj"].notes,
-                "deeplink": item["deeplink"],
             }
             for item in snapshot["table_items"]
         ],

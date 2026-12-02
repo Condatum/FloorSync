@@ -155,6 +155,10 @@ PERK_DEFINITIONS = [
 ]
 
 
+DEFAULT_VENUE_HOTLINE = "09944332399"
+DEFAULT_VENUE_FACEBOOK_URL = "https://www.facebook.com/share/1MWh6D3wP3/"
+
+
 @transaction.atomic
 def seed_nocturnal_cebu(created_by=None):
     """Idempotently seed Nocturnal Cebu venue, Main Floor plan, zones, perks, and 10 tables."""
@@ -162,13 +166,20 @@ def seed_nocturnal_cebu(created_by=None):
         name="Nocturnal Cebu",
         defaults={
             "address": "IT Park, Cebu City",
-            "hotline": "+639178889999",
+            "hotline": DEFAULT_VENUE_HOTLINE,
+            "facebook_page_url": DEFAULT_VENUE_FACEBOOK_URL,
             "is_active": True,
         },
     )
-    if venue.hotline != "+639178889999":
-        venue.hotline = "+639178889999"
-        venue.save(update_fields=["hotline"])
+    updated_fields = []
+    if venue.hotline != DEFAULT_VENUE_HOTLINE:
+        venue.hotline = DEFAULT_VENUE_HOTLINE
+        updated_fields.append("hotline")
+    if venue.facebook_page_url != DEFAULT_VENUE_FACEBOOK_URL:
+        venue.facebook_page_url = DEFAULT_VENUE_FACEBOOK_URL
+        updated_fields.append("facebook_page_url")
+    if updated_fields:
+        venue.save(update_fields=updated_fields)
 
     floor_plan, created_fp = FloorPlan.objects.get_or_create(
         venue=venue,

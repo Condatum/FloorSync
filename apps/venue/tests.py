@@ -45,7 +45,7 @@ class VenueFloorMapTests(TestCase):
         self.assertEqual(Perk.objects.count(), 4)
         self.assertEqual(Table.objects.filter(zone__floor_plan=fp1).count(), 10)
 
-    def test_public_map_autoseeds_and_builds_concierge_deeplinks(self):
+    def test_public_map_autoseeds_and_shows_club_contact_details(self):
         self.assertEqual(FloorPlan.objects.filter(is_published=True).count(), 0)
         response = self.client.get(reverse("venue:public_map"))
         self.assertEqual(response.status_code, 200)
@@ -57,8 +57,12 @@ class VenueFloorMapTests(TestCase):
         self.assertContains(response, 'id="filter-status"')
         self.assertContains(response, 'id="filter-capacity"')
         self.assertContains(response, reverse("venue:status_api"))
-        self.assertContains(response, "tel:+639178889999")
+        self.assertContains(response, 'id="dialog-contact-section"')
+        self.assertContains(response, "https://www.facebook.com/share/1MWh6D3wP3/")
+        self.assertContains(response, 'data-phone="09944332399"')
+        self.assertNotContains(response, "concierge-desk-banner")
 
+        # Even if staff has an active duty shift, Live Floor does not expose admin contact details.
         venue = Venue.objects.get(name="Nocturnal Cebu")
         channel = ContactChannel.objects.create(
             staff=self.approved_staff,
@@ -75,9 +79,10 @@ class VenueFloorMapTests(TestCase):
         )
         response_with_duty = self.client.get(reverse("venue:public_map"))
         self.assertEqual(response_with_duty.status_code, 200)
-        self.assertContains(response_with_duty, "https://wa.me/639171112222?text=")
+        self.assertNotContains(response_with_duty, "wa.me/639171112222")
+        self.assertNotContains(response_with_duty, self.approved_staff.username)
 
-    def test_status_api_returns_live_counts_tables_and_concierge(self):
+    def test_status_api_returns_live_counts_tables_and_venue_contact(self):
         floor_plan = seed_nocturnal_cebu()
         vip_table = Table.objects.get(zone__floor_plan=floor_plan, code="VIP-01")
         vip_table.status = "OCCUPIED"
@@ -89,6 +94,12 @@ class VenueFloorMapTests(TestCase):
         self.assertEqual(resp["Cache-Control"], "no-store")
         data = resp.json()
         self.assertEqual(data["venue"]["name"], "Nocturnal Cebu")
+        self.assertEqual(data["venue"]["hotline"], "09944332399")
+        self.assertEqual(
+            data["venue"]["facebook_page_url"],
+            "https://www.facebook.com/share/1MWh6D3wP3/",
+        )
+        self.assertNotIn("concierge", data)
         self.assertEqual(data["counts"]["total"], 10)
         self.assertGreaterEqual(data["counts"]["occupied"], 1)
         self.assertEqual(len(data["zones"]), 2)
@@ -96,7 +107,7 @@ class VenueFloorMapTests(TestCase):
         vip_payload = next(t for t in data["tables"] if t["code"] == "VIP-01")
         self.assertEqual(vip_payload["status"], "OCCUPIED")
         self.assertEqual(vip_payload["notes"], "Near main sound booth")
-        self.assertIn("tel:", vip_payload["deeplink"])
+        self.assertNotIn("deeplink", vip_payload)
 
     def test_admin_hub_gatekeeper_and_single_tap_toggle_creates_log(self):
         floor_plan = seed_nocturnal_cebu()

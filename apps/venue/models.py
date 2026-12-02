@@ -6,6 +6,7 @@ class Venue(models.Model):
     name = models.CharField(max_length=120, unique=True)
     address = models.CharField(max_length=255, blank=True)
     hotline = models.CharField(max_length=20, blank=True)
+    facebook_page_url = models.URLField(max_length=255, blank=True)
     opening_time = models.TimeField(null=True, blank=True)
     closing_time = models.TimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
