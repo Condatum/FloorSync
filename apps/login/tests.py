@@ -48,3 +48,29 @@ class LoginFeatureTests(TestCase):
 
         home_response = self.client.get(reverse('home:home'))
         self.assertRedirects(home_response, f"{reverse('login:login')}?next={reverse('home:home')}")
+
+    def test_login_respects_safe_internal_next_url(self):
+        target = reverse('profile:profile')
+        response = self.client.post(
+            f"{reverse('login:login')}?next={target}",
+            {
+                'username': self.test_username,
+                'password': self.test_password,
+                'next': target,
+            },
+        )
+        self.assertRedirects(response, target)
+
+    def test_login_blocks_external_open_redirect_next_urls(self):
+        for unsafe_next in ("https://evil.example/phish", "//evil.example/phish"):
+            with self.subTest(unsafe_next=unsafe_next):
+                self.client.logout()
+                response = self.client.post(
+                    f"{reverse('login:login')}?next={unsafe_next}",
+                    {
+                        'username': self.test_username,
+                        'password': self.test_password,
+                        'next': unsafe_next,
+                    },
+                )
+                self.assertRedirects(response, reverse('home:home'))

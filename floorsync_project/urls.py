@@ -5,6 +5,8 @@ Feature apps are mounted under their own prefix and namespace (vertical slicing)
 `root` and `logout` stay as flat, cross-cutting routes since they are shared by
 every feature rather than owned by a single one.
 """
+from django.conf import settings
+from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 
@@ -25,3 +27,6 @@ urlpatterns = [
     path('feedback/', include('apps.feedback.urls')),
     path('', include('apps.home.urls')),
 ]
+
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

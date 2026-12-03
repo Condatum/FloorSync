@@ -2,8 +2,20 @@ from django.contrib import messages
 from django.contrib.auth import login as auth_login, logout as auth_logout
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from .forms import StaffLoginForm
+
+
+def _get_safe_next_url(request):
+    candidate = request.POST.get('next') or request.GET.get('next') or ''
+    if candidate and url_has_allowed_host_and_scheme(
+        url=candidate,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return candidate
+    return reverse('home:home')
 
 
 def login_view(request):
@@ -11,7 +23,7 @@ def login_view(request):
     if request.user.is_authenticated:
         return redirect('home:home')
 
-    next_url = request.GET.get('next') or request.POST.get('next') or reverse('home:home')
+    next_url = _get_safe_next_url(request)
 
     if request.method == 'POST':
         form = StaffLoginForm(request, data=request.POST)
